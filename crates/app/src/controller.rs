@@ -1270,8 +1270,11 @@ impl Controller {
             let convert_started = Instant::now();
             let frames = shots
                 .into_iter()
-                .map(|shot| {
-                    let image = session::render_image(shot.image());
+                .map(|mut shot| {
+                    let image = shot
+                        .take_bgra()
+                        .map(session::render_bgra)
+                        .unwrap_or_else(|| session::render_image(shot.image()));
                     session::CapturedFrame::new(shot, image)
                 })
                 .collect::<Vec<_>>();

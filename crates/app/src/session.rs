@@ -56,6 +56,10 @@ pub fn render_image(rgba: &RgbaImage) -> Arc<RenderImage> {
     rgba_to_bgra(src, &mut dst);
     let bgra = RgbaImage::from_raw(width, height, dst)
         .expect("BGRA buffer is the same length as the RGBA source");
+    render_bgra(bgra)
+}
+
+pub fn render_bgra(bgra: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))
 }
 
