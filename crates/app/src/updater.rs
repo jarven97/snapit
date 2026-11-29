@@ -22,7 +22,9 @@ use std::time::Duration;
 #[cfg(any(target_os = "windows", test))]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global, PathPromptOptions};
+use gpui_kit::{App, Global};
+#[cfg(target_os = "macos")]
+use gpui_kit::PathPromptOptions;
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
