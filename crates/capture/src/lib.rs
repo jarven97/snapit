@@ -111,6 +111,7 @@ pub struct Screenshot {
     monitor: MonitorInfo,
     image: Arc<RgbaImage>,
     hdr: Option<Arc<HdrImage>>,
+    bgra: Option<Arc<RgbaImage>>,
     windows: Vec<WindowInfo>,
 }
 
@@ -127,6 +128,13 @@ impl Screenshot {
 
     pub fn image(&self) -> &RgbaImage {
         &self.image
+    }
+
+    /// Take the fused GPUI-ready BGRA preview when HDR capture produced one.
+    pub fn take_bgra(&mut self) -> Option<RgbaImage> {
+        self.bgra
+            .take()
+            .and_then(|image| Arc::try_unwrap(image).ok())
     }
 
     /// The same frame as half-float scRGB, when the display is in HDR mode and
@@ -307,6 +315,7 @@ pub fn capture_all(hdr_monitors: &[u32]) -> Result<Vec<Screenshot>> {
                 monitor: info,
                 image: Arc::new(captured.image),
                 hdr: captured.hdr.map(Arc::new),
+                bgra: captured.bgra.map(Arc::new),
                 windows: Vec::new(),
             })
         });
@@ -340,16 +349,24 @@ fn capture_monitors(
         let captures: Vec<_> = monitors
             .iter()
             .map(|monitor| {
-                let try_hdr = monitor.id().is_ok_and(|id| hdr_monitors.contains(&id));
-                scope.spawn(move || capture_one(monitor, try_hdr))
+                let display = monitor.id().ok();
+                let try_hdr = display.is_some_and(|id| hdr_monitors.contains(&id));
+                let capture = scope.spawn(move || capture_one(monitor, try_hdr));
+                (display, capture)
             })
             .collect();
         let images = captures
             .into_iter()
-            .map(|capture| {
-                capture
-                    .join()
-                    .unwrap_or_else(|_| Err(anyhow!("monitor capture panicked")))
+            .map(|(display, capture)| {
+                capture.join().unwrap_or_else(|panic| {
+                    let detail = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("unknown panic payload");
+                    log::error!("monitor {display:?} capture panicked: {detail}");
+                    Err(anyhow!("monitor {display:?} capture panicked: {detail}"))
+                })
             })
             .collect();
         (images, windows.join().unwrap_or_default())
@@ -377,24 +394,45 @@ fn capture_monitors(
 struct MonitorCapture {
     image: RgbaImage,
     hdr: Option<HdrImage>,
+    bgra: Option<RgbaImage>,
 }
 
 impl MonitorCapture {
     /// Keep the HDR frame only when it actually carries highlights; otherwise
     /// the SDR view is the whole capture and a 16-bit file would only be larger.
+    #[cfg(target_os = "windows")]
     fn from_hdr(hdr: HdrImage) -> Self {
         let highlights = hdr.has_highlights();
-        log::info!(
-            "HDR frame: {}x{} white={:.1}nit sdr_white={:.1}nit has_highlights={highlights}",
-            hdr.width(),
-            hdr.height(),
-            hdr.reference_white_nits(),
-            hdr.sdr_white_nits()
-        );
+        log_hdr_frame(&hdr, highlights);
         let image = hdr.to_sdr();
         let hdr = highlights.then_some(hdr);
-        Self { image, hdr }
+        Self {
+            image,
+            hdr,
+            bgra: None,
+        }
     }
+
+    #[cfg(target_os = "macos")]
+    fn from_hdr_capture(capture: xcap::HdrCapture) -> Self {
+        log_hdr_frame(&capture.hdr, capture.has_highlights);
+        Self {
+            image: capture.rgba,
+            hdr: capture.has_highlights.then_some(capture.hdr),
+            bgra: Some(capture.bgra),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn log_hdr_frame(hdr: &HdrImage, highlights: bool) {
+    log::info!(
+        "HDR frame: {}x{} white={:.1}nit sdr_white={:.1}nit has_highlights={highlights}",
+        hdr.width(),
+        hdr.height(),
+        hdr.reference_white_nits(),
+        hdr.sdr_white_nits()
+    );
 }
 
 fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
@@ -404,14 +442,20 @@ fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
     {
         let display = monitor.id().unwrap_or(0);
         if try_hdr {
-            match monitor.capture_image_hdr() {
-                Ok(hdr) => {
+            #[cfg(target_os = "macos")]
+            let captured = monitor
+                .capture_image_hdr_with_preview()
+                .map(MonitorCapture::from_hdr_capture);
+            #[cfg(target_os = "windows")]
+            let captured = monitor.capture_image_hdr().map(MonitorCapture::from_hdr);
+            match captured {
+                Ok(capture) => {
                     log::info!(
                         "display {display}: HDR capture OK {}x{}",
-                        hdr.width(),
-                        hdr.height()
+                        capture.image.width(),
+                        capture.image.height()
                     );
-                    return Ok(MonitorCapture::from_hdr(hdr));
+                    return Ok(capture);
                 }
                 Err(xcap::XCapError::NotSupported) => {
                     log::info!(
@@ -436,14 +480,22 @@ fn capture_sdr(monitor: &Monitor) -> Result<MonitorCapture> {
             log::warn!("fast freeze failed ({err:#}); falling back to xcap");
             monitor.capture_image().map_err(anyhow::Error::from)
         })
-        .map(|image| MonitorCapture { image, hdr: None })
+        .map(|image| MonitorCapture {
+            image,
+            hdr: None,
+            bgra: None,
+        })
 }
 
 #[cfg(not(target_os = "macos"))]
 fn capture_sdr(monitor: &Monitor) -> Result<MonitorCapture> {
     monitor
         .capture_image()
-        .map(|image| MonitorCapture { image, hdr: None })
+        .map(|image| MonitorCapture {
+            image,
+            hdr: None,
+            bgra: None,
+        })
         .map_err(anyhow::Error::from)
 }
 
