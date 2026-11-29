@@ -22,7 +22,7 @@ use std::time::Duration;
 #[cfg(any(target_os = "windows", test))]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, PathPromptOptions};
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -996,16 +996,6 @@ fn remove_leftovers() {
     }
 }
 
-/// Where a downloaded disk image goes: the user's Downloads folder, or the
-/// temp directory when it is unavailable.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn download_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Downloads"))
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_else(std::env::temp_dir)
-}
-
 /// macOS installs by hand: the verified disk image is revealed in Finder and
 /// the user drags the app into Applications.
 #[cfg(target_os = "macos")]
@@ -1535,6 +1525,9 @@ pub struct UpdateState {
     /// Whether a check has finished since launch.
     checked: bool,
     job: Option<Job>,
+    /// macOS: the native folder prompt is open before a download job exists.
+    #[cfg(target_os = "macos")]
+    choosing_directory: bool,
     source: Option<Source>,
 }
 
@@ -1615,6 +1608,10 @@ impl UpdateState {
     }
 
     pub(crate) fn busy(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.choosing_directory {
+            return true;
+        }
         matches!(&self.job, Some(job) if !matches!(job.phase, Phase::Failed(_)))
     }
 
@@ -1815,13 +1812,49 @@ pub fn start_update(cx: &mut App) {
         return;
     };
     // The update window disables "Update Now" and explains a missing package.
+    if release.asset.is_none() || cx.global::<UpdateState>().busy() {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        cx.global_mut::<UpdateState>().choosing_directory = true;
+        cx.refresh_windows();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("update.folder_prompt").to_string().into()),
+        });
+        cx.spawn(async move |cx| {
+            let directory = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => None,
+            };
+            cx.update(|cx| {
+                cx.global_mut::<UpdateState>().choosing_directory = false;
+                if let Some(directory) = directory {
+                    start_download(&release, Some(directory), cx);
+                } else {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    start_download(&release, None, cx);
+}
+
+fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) {
     let Some(asset) = release.asset.clone() else {
         return;
     };
-    let state = cx.global_mut::<UpdateState>();
-    if state.busy() {
+    if cx.global::<UpdateState>().busy() {
         return;
     }
+    let state = cx.global_mut::<UpdateState>();
     let downloaded = Arc::new(AtomicU64::new(0));
     let cancel = http::CancelToken::default();
     let id = next_job_id();
@@ -1860,11 +1893,16 @@ pub fn start_update(cx: &mut App) {
             .background_executor()
             .spawn(async move {
                 let name = url_file_name(&asset.url);
-                // macOS gets the disk image in Downloads where the user can
-                // install it; Windows keeps it in a scratch directory the
-                // installer helper can reach.
+                // macOS installs from the folder the user chose; Windows keeps
+                // the package in a scratch directory the installer can reach.
                 #[cfg(target_os = "macos")]
-                let (dest, work) = (download_dir().join(&name), None);
+                let (dest, work) = (
+                    _directory
+                        .as_ref()
+                        .expect("macOS update directory was selected")
+                        .join(&name),
+                    None,
+                );
                 #[cfg(not(target_os = "macos"))]
                 let (dest, work) = {
                     let work = work_dir(&version)?;
@@ -1874,6 +1912,7 @@ pub fn start_update(cx: &mut App) {
                 // a package the user already had there. The staging name is
                 // unique across processes and jobs.
                 let staging = unique_staging(&dest);
+                log::info!("update download target {}", dest.display());
                 let result = (|| -> Result<Downloaded> {
                     download(&asset, &staging, &downloaded, &worker_cancel)?;
                     check_cancel(&worker_cancel)?;
@@ -2438,6 +2477,17 @@ mod tests {
             #[cfg(target_os = "windows")]
             expected_size: 0,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn choosing_a_folder_blocks_other_update_work() {
+        let mut state = UpdateState::default();
+        assert!(!state.busy());
+        state.choosing_directory = true;
+        assert!(state.busy());
+        state.choosing_directory = false;
+        assert!(!state.busy());
     }
 
     #[test]

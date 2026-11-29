@@ -233,6 +233,18 @@ impl UpdateView {
         } else if busy {
             h_flex()
         } else {
+            #[cfg(target_os = "macos")]
+            let download_label = if pre_release {
+                t!("update.choose_folder_pre").to_string()
+            } else {
+                t!("update.choose_folder").to_string()
+            };
+            #[cfg(not(target_os = "macos"))]
+            let download_label = if pre_release {
+                t!("update.install_pre").to_string()
+            } else {
+                t!("update.now").to_string()
+            };
             h_flex()
                 .gap_2()
                 .child(
@@ -246,11 +258,7 @@ impl UpdateView {
                 .child(
                     Button::new("update-now")
                         .primary()
-                        .label(if pre_release {
-                            t!("update.install_pre").to_string()
-                        } else {
-                            t!("update.now").to_string()
-                        })
+                        .label(download_label)
                         .disabled(!has_asset)
                         .when(has_asset, |this| this.cursor_pointer())
                         .on_click(|_, _, cx| updater::start_update(cx)),
