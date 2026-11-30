@@ -201,7 +201,7 @@ pub struct OverlayView {
     size_shown: [f32; 7],
     /// Invalidates queued debounced writes when a newer edit arrives.
     persist_generation: u64,
-    /// Whether the inline annotation style bar below the toolbar is expanded.
+    /// Whether the inline annotation style bar is expanded.
     style_open: bool,
     /// Resize handle under the idle cursor, used for the window cursor style.
     hover_handle: Option<ResizeHandle>,
@@ -232,6 +232,8 @@ pub struct OverlayView {
     toolbar_position: Option<Point<Pixels>>,
     /// Exact rendered toolbar bounds, used for zero-jump drag start and clamping.
     toolbar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Exact rendered style-row bounds, used to place it without moving the toolbar.
+    style_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
     _subscription: Subscription,
@@ -240,7 +242,9 @@ pub struct OverlayView {
 }
 
 const TOOLBAR_HEIGHT: f32 = 36.;
-const STYLE_ROW_HEIGHT: f32 = 38.;
+const STYLE_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
+const STYLE_ROW_GAP: f32 = 4.;
+const STYLE_ROW_WIDTH: f32 = 220.;
 /// Estimate of the one-row toolbar (seven annotation tools, scroll capture, two
 /// record buttons, crop/edit popup and the capture actions), used to
 /// right-align it and keep it inside the viewport.
@@ -294,7 +298,41 @@ fn toolbar_origin(
     point(left, top)
 }
 
-/// Keep a dragged toolbar inside the overlay using its measured size.
+/// Place the style row independently so opening it never moves the primary toolbar.
+fn style_row_origin(
+    toolbar_origin: Point<Pixels>,
+    viewport: Size<Pixels>,
+    toolbar_size: Size<Pixels>,
+    style_size: Size<Pixels>,
+) -> Point<Pixels> {
+    let gap = px(STYLE_ROW_GAP);
+    let below = toolbar_origin.y + toolbar_size.height + gap;
+    let above = toolbar_origin.y - style_size.height - gap;
+    let y = if below + style_size.height <= viewport.height {
+        below
+    } else if above >= px(0.) {
+        above
+    } else {
+        let below_space = viewport.height - below;
+        let above_space = toolbar_origin.y - gap;
+        if below_space >= above_space {
+            below
+        } else {
+            above
+        }
+    };
+    clamp_toolbar_origin_with_size(point(toolbar_origin.x, y), viewport, style_size)
+}
+
+/// The canvas measures the content box, so its height excludes the card border.
+fn style_row_size_from_measurement(measured: Option<Bounds<Pixels>>) -> Size<Pixels> {
+    size(
+        measured.map_or(px(STYLE_ROW_WIDTH), |bounds| bounds.size.width),
+        px(STYLE_ROW_HEIGHT),
+    )
+}
+
+/// Keep a floating toolbar element inside the overlay using its measured size.
 fn clamp_toolbar_origin_with_size(
     origin: Point<Pixels>,
     viewport: Size<Pixels>,
@@ -431,6 +469,7 @@ impl OverlayView {
             live_warning: false,
             toolbar_position: None,
             toolbar_bounds: Rc::new(Cell::new(None)),
+            style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
             _subscription: subscription,
             _color_subscription: color_subscription,
@@ -543,6 +582,7 @@ impl OverlayView {
         self.hover_shape = false;
         self.pointer = None;
         self.toolbar_bounds.set(None);
+        self.style_bounds.set(None);
         // The window root paints the theme background behind this view; with
         // the frozen frame gone it would cover the whole live screen.
         gpui_kit::base::Root::update(window, cx, |root, _, cx| {
@@ -571,6 +611,7 @@ impl OverlayView {
         self.hover_shape = false;
         self.pointer = None;
         self.toolbar_bounds.set(None);
+        self.style_bounds.set(None);
         self.toolbar_position = toolbar_origin;
         self.toolbar_drag = None;
         self._scroll_subscription = Some(cx.observe(&controller, |_, _, cx| cx.notify()));
@@ -595,6 +636,7 @@ impl OverlayView {
             .update(cx, |state, cx| state.set_open(false, cx));
         self.toolbar_position = None;
         self.toolbar_bounds.set(None);
+        self.style_bounds.set(None);
         self.toolbar_drag = None;
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
@@ -837,6 +879,7 @@ impl OverlayView {
         // position only sticks for the region it was chosen for.
         self.toolbar_position = None;
         self.toolbar_bounds.set(None);
+        self.style_bounds.set(None);
         self.style_open = false;
         self.session.update(cx, |session, cx| {
             session.begin_selection(frame_ix, event.position, add, cx)
@@ -894,21 +937,14 @@ impl OverlayView {
         let bar_size = if self.scroll_annotation.is_some() {
             size(
                 px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.1 + STYLE_ROW_HEIGHT),
+                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
             )
         } else {
-            let height = if self.session.read(cx).annotations().selected().is_some()
-                && !self.session.read(cx).multi_selection()
-            {
-                TOOLBAR_HEIGHT + STYLE_ROW_HEIGHT
-            } else {
-                TOOLBAR_HEIGHT
-            };
             let width = self
                 .toolbar_bounds
                 .get()
                 .map_or(px(TOOLBAR_WIDTH), |bounds| bounds.size.width);
-            size(width, px(height))
+            size(width, px(TOOLBAR_HEIGHT))
         };
         let pos = clamp_toolbar_origin_with_size(
             event.position - drag.grab,
@@ -1371,7 +1407,7 @@ impl OverlayView {
     ) -> impl IntoElement {
         // Primary row: annotation tools, capture modes, then export actions.
         // Clicking an annotation tool toggles or switches the attached inline
-        // style bar below; picking an existing annotation also reveals it.
+        // style bar; picking an existing annotation also reveals it.
         let session = self.session.read(cx);
         let annotations = session.annotations();
         let current = annotations.tool();
@@ -1383,30 +1419,31 @@ impl OverlayView {
         let composed = session.is_composed();
         let count = session.selection_count();
         let show_style = !multi && (self.style_open || picked);
-        let toolbar_height = if show_style {
-            TOOLBAR_HEIGHT + STYLE_ROW_HEIGHT
-        } else {
-            TOOLBAR_HEIGHT
-        };
+        if !show_style {
+            self.style_bounds.set(None);
+        }
         let toolbar_width = self
             .toolbar_bounds
             .get()
             .map_or(px(TOOLBAR_WIDTH), |bounds| bounds.size.width);
-        let origin =
-            self.toolbar_place(selection, viewport, size(toolbar_width, px(toolbar_height)));
+        let toolbar_size = size(toolbar_width, px(TOOLBAR_HEIGHT));
+        let origin = self.toolbar_place(selection, viewport, toolbar_size);
+        let style_row_size = style_row_size_from_measurement(self.style_bounds.get());
+        let style_origin = show_style
+            .then(|| style_row_origin(origin, viewport.size, toolbar_size, style_row_size));
         let right = selection.origin.x + selection.size.width;
         let anchored_right = right >= px(TOOLBAR_WIDTH);
         let moved = self.toolbar_position.is_some();
         let theme = cx.theme().clone();
         let overlay = cx.entity();
         let toolbar_bounds = self.toolbar_bounds.clone();
+        let style_bounds = self.style_bounds.clone();
 
         div()
             .id("selection-toolbar")
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(4.))
             .absolute()
             .map(|this| {
                 if moved {
@@ -1623,7 +1660,7 @@ impl OverlayView {
                             }),
                     ),
             )
-            .when(show_style, |this| {
+            .when_some(style_origin, |this, style_origin| {
                 let delete_overlay = overlay.clone();
                 let on_delete = picked.then(|| -> capture_toolbar::DeleteHandler {
                     Box::new(move |_, _, cx| {
@@ -1634,12 +1671,26 @@ impl OverlayView {
                         });
                     })
                 });
+                let style_offset = style_origin - origin;
                 this.child(
                     capture_toolbar::toolbar_card(&theme)
+                        .absolute()
+                        .h(px(STYLE_ROW_HEIGHT))
+                        .left(style_offset.x)
+                        .top(style_offset.y)
                         .occlude()
                         .cursor_default()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            canvas(
+                                move |bounds, _, _| style_bounds.set(Some(bounds)),
+                                |_, _, _, _| (),
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        )
                         .child(capture_toolbar::render_annotation_style_bar(
                             "sel-style",
                             active_tool,
@@ -2208,7 +2259,7 @@ impl OverlayView {
         let picked = layer.selected().is_some();
         let bar_size = size(
             px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-            px(crate::scroll_bar::SCROLL_BAR_SIZE.1 + STYLE_ROW_HEIGHT),
+            px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
         );
         let fallback_origin = controller
             .read(cx)
@@ -2219,6 +2270,10 @@ impl OverlayView {
             viewport.size,
             bar_size,
         );
+        let style_row_size = style_row_size_from_measurement(self.style_bounds.get());
+        let style_origin = style_row_origin(bar_origin, viewport.size, bar_size, style_row_size);
+        let style_offset = style_origin - bar_origin;
+        let style_bounds = self.style_bounds.clone();
         let render_image = match &self.scroll_pause_render {
             Some((cached_rev, cached_img)) if *cached_rev == revision => cached_img.clone(),
             _ => {
@@ -2247,10 +2302,23 @@ impl OverlayView {
             })
         });
         let style_card = capture_toolbar::toolbar_card(&theme)
+            .absolute()
+            .h(px(STYLE_ROW_HEIGHT))
+            .left(style_offset.x)
+            .top(style_offset.y)
             .occlude()
             .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                canvas(
+                    move |bounds, _, _| style_bounds.set(Some(bounds)),
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
             .child(capture_toolbar::render_annotation_style_bar(
                 "scroll-ann-style",
                 active,
@@ -2320,7 +2388,6 @@ impl OverlayView {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(4.))
             .child(bar_card)
             .child(style_card);
 
@@ -3257,8 +3324,9 @@ mod macos_window {
 #[cfg(test)]
 mod tests {
     use super::{
-        STYLE_ROW_HEIGHT, TOOLBAR_GAP, TOOLBAR_HEIGHT, TOOLBAR_WIDTH, clamp_toolbar_origin,
-        selection_outline_rects, shade_rects, toolbar_origin,
+        STYLE_ROW_GAP, STYLE_ROW_HEIGHT, STYLE_ROW_WIDTH, TOOLBAR_GAP, TOOLBAR_HEIGHT,
+        TOOLBAR_WIDTH, clamp_toolbar_origin, selection_outline_rects, shade_rects,
+        style_row_origin, style_row_size_from_measurement, toolbar_origin,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
 
@@ -3356,41 +3424,105 @@ mod tests {
     fn toolbar_origin_places_below_selection_when_room_allows() {
         let viewport = bounds(0., 0., 1200., 800.);
         let selection = bounds(200., 100., 600., 300.);
-        let collapsed = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT);
         assert_eq!(
-            collapsed,
+            toolbar_origin(selection, viewport, TOOLBAR_HEIGHT),
             point(px(800. - TOOLBAR_WIDTH), px(400. + TOOLBAR_GAP))
         );
-
-        let expanded = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT + STYLE_ROW_HEIGHT);
-        assert_eq!(expanded, collapsed);
     }
 
     #[test]
-    fn toolbar_origin_flips_above_when_expanded_style_bar_hits_bottom_edge() {
-        let viewport = bounds(0., 0., 1200., 800.);
-        // Collapsed height (36) fits below at y = 740 + 8 = 748 (748 + 36 = 784 <= 800),
-        // while expanded height (74) overflows (748 + 74 = 822 > 800) and moves above.
-        let selection = bounds(200., 440., 600., 300.);
-        let collapsed = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT);
-        assert_eq!(collapsed.y, px(740. + TOOLBAR_GAP));
+    fn style_row_uses_the_primary_toolbar_height() {
+        assert_eq!(STYLE_ROW_HEIGHT, TOOLBAR_HEIGHT);
+    }
 
-        let expanded = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT + STYLE_ROW_HEIGHT);
+    #[test]
+    fn style_row_position_ignores_inner_measurement_height() {
+        let viewport = size(px(1200.), px(800.));
+        let toolbar_origin = point(px(300.), px(748.));
+        let toolbar_size = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let initial = style_row_size_from_measurement(None);
+        let measured = style_row_size_from_measurement(Some(bounds(
+            0.,
+            0.,
+            STYLE_ROW_WIDTH - 2.,
+            STYLE_ROW_HEIGHT - 2.,
+        )));
+
+        assert_eq!(measured.height, initial.height);
         assert_eq!(
-            expanded.y,
-            px(440. - TOOLBAR_HEIGHT - STYLE_ROW_HEIGHT - TOOLBAR_GAP)
+            style_row_origin(toolbar_origin, viewport, toolbar_size, initial),
+            style_row_origin(toolbar_origin, viewport, toolbar_size, measured)
         );
     }
 
     #[test]
-    fn clamp_toolbar_origin_keeps_expanded_toolbar_inside_viewport() {
-        let viewport = size(px(800.), px(600.));
-        let expanded_h = TOOLBAR_HEIGHT + STYLE_ROW_HEIGHT;
-        let clamped = clamp_toolbar_origin(point(px(700.), px(590.)), viewport, expanded_h);
-        assert_eq!(clamped.x, px(800. - TOOLBAR_WIDTH));
-        assert_eq!(clamped.y, px(600. - expanded_h));
+    fn style_row_opens_below_without_moving_the_toolbar() {
+        let viewport = size(px(1200.), px(800.));
+        let toolbar_origin = point(px(300.), px(400.));
+        let toolbar_size = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let style_size = size(px(STYLE_ROW_WIDTH), px(STYLE_ROW_HEIGHT));
+        assert_eq!(
+            style_row_origin(toolbar_origin, viewport, toolbar_size, style_size),
+            point(
+                toolbar_origin.x,
+                toolbar_origin.y + toolbar_size.height + px(STYLE_ROW_GAP)
+            )
+        );
+    }
 
-        let negative = clamp_toolbar_origin(point(px(-20.), px(-10.)), viewport, TOOLBAR_HEIGHT);
-        assert_eq!(negative, point(px(0.), px(0.)));
+    #[test]
+    fn style_row_flips_above_when_the_bottom_is_blocked() {
+        let viewport = bounds(0., 0., 1200., 800.);
+        let selection = bounds(200., 440., 600., 300.);
+        let toolbar_origin = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT);
+        let toolbar_size = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let style_size = size(px(STYLE_ROW_WIDTH), px(STYLE_ROW_HEIGHT));
+        assert_eq!(toolbar_origin.y, px(740. + TOOLBAR_GAP));
+        assert_eq!(
+            style_row_origin(toolbar_origin, viewport.size, toolbar_size, style_size),
+            point(
+                toolbar_origin.x,
+                toolbar_origin.y - style_size.height - px(STYLE_ROW_GAP)
+            )
+        );
+    }
+
+    #[test]
+    fn style_row_clamps_independently_at_viewport_edges() {
+        let viewport = size(px(800.), px(600.));
+        let toolbar_size = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let style_size = size(px(STYLE_ROW_WIDTH), px(STYLE_ROW_HEIGHT));
+        let clamped = style_row_origin(
+            point(px(700.), px(590.)),
+            viewport,
+            toolbar_size,
+            style_size,
+        );
+        assert_eq!(clamped.x, px(800. - STYLE_ROW_WIDTH));
+        assert_eq!(clamped.y, px(550.));
+
+        let negative = style_row_origin(
+            point(px(-20.), px(-10.)),
+            viewport,
+            toolbar_size,
+            style_size,
+        );
+        assert_eq!(negative, point(px(0.), px(30.)));
+
+        let cramped = style_row_origin(
+            point(px(-20.), px(-10.)),
+            size(px(200.), px(60.)),
+            toolbar_size,
+            style_size,
+        );
+        assert_eq!(cramped, point(px(0.), px(24.)));
+    }
+
+    #[test]
+    fn clamp_toolbar_origin_uses_only_the_primary_toolbar_height() {
+        let viewport = size(px(800.), px(600.));
+        let clamped = clamp_toolbar_origin(point(px(700.), px(590.)), viewport, TOOLBAR_HEIGHT);
+        assert_eq!(clamped.x, px(800. - TOOLBAR_WIDTH));
+        assert_eq!(clamped.y, px(600. - TOOLBAR_HEIGHT));
     }
 }
