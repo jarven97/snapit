@@ -586,11 +586,19 @@ pub struct Selection {
     anchor: Point<Pixels>,
     head: Point<Pixels>,
     dragging: bool,
-    /// Element or window bounds under the cursor when the drag started; a
-    /// click (no real drag) commits this rectangle instead of clearing.
+    /// Element, window, or full-display bounds committed by a click when the
+    /// press did not become a meaningful drag.
     click_bounds: Option<Bounds<Pixels>>,
     /// Edge or corner currently being dragged to resize the selection.
     resize: Option<ResizeHandle>,
+}
+
+fn selection_click_bounds(
+    hover: Option<Bounds<Pixels>>,
+    window: Option<Bounds<Pixels>>,
+    display: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    hover.or(window).unwrap_or(display)
 }
 
 impl Selection {
@@ -1228,22 +1236,26 @@ impl CaptureSession {
         } else {
             self.extra_selections.clear();
         }
-        // A click (rather than a drag) commits whatever the hover preview shows.
+        // A click commits the hovered element/window, or the whole display
+        // when it lands on empty desktop. Meaningful drags ignore this fallback.
         let click_bounds = self
-            .hover
-            .as_ref()
-            .filter(|_| auto_snap)
-            .filter(|hover| hover.frame_ix == frame_ix && hover.bounds().contains(&position))
-            .map(Hover::bounds)
-            .or_else(|| {
-                if !auto_snap {
-                    return None;
-                }
-                self.frames
-                    .get(frame_ix)?
-                    .as_ref()?
-                    .window_at(position)
-                    .map(|(_, bounds)| bounds)
+            .frames
+            .get(frame_ix)
+            .and_then(Option::as_ref)
+            .map(|frame| {
+                let hover = self
+                    .hover
+                    .as_ref()
+                    .filter(|_| auto_snap)
+                    .filter(|hover| {
+                        hover.frame_ix == frame_ix && hover.bounds().contains(&position)
+                    })
+                    .map(Hover::bounds);
+                let window = auto_snap
+                    .then(|| frame.window_at(position).map(|(_, bounds)| bounds))
+                    .flatten();
+                let display = Bounds::new(point(px(0.), px(0.)), frame.display_bounds().size);
+                selection_click_bounds(hover, window, display)
             });
         self.hover = None;
         self.hover_scroll = None;
@@ -2175,16 +2187,48 @@ mod tests {
     use std::time::Instant;
 
     use super::{
-        HOVER_WHEEL_INTERVAL, Hover, HoverElement, ResizeHandle, compose_at_positions,
+        HOVER_WHEEL_INTERVAL, Hover, HoverElement, ResizeHandle, Selection, compose_at_positions,
         is_snappable, preferred_level, preserved_level, region_bounds, resized_bounds,
-        rgba_to_bgra, sample_block, snap_window_region, stitch_vertical, swap_rgba_bgra_chunk,
-        wheel_dial, wheel_step_allowed, window_index_at, with_fullscreen_level,
+        rgba_to_bgra, sample_block, selection_click_bounds, snap_window_region, stitch_vertical,
+        swap_rgba_bgra_chunk, wheel_dial, wheel_step_allowed, window_index_at,
+        with_fullscreen_level,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
     use snapit_capture::{ElementRole, Region, RgbaImage, WindowInfo};
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(10.), px(20.)), size(px(100.), px(80.)))
+    }
+
+    #[test]
+    fn empty_desktop_click_falls_back_to_the_full_display() {
+        let display = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        assert_eq!(selection_click_bounds(None, None, display), display);
+
+        let window = bounds();
+        assert_eq!(selection_click_bounds(None, Some(window), display), window);
+        assert_eq!(
+            selection_click_bounds(Some(window), Some(display), display),
+            window
+        );
+    }
+
+    #[test]
+    fn empty_desktop_drag_ignores_the_full_display_click_fallback() {
+        let display = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        let selection = Selection {
+            frame_ix: 0,
+            anchor: point(px(100.), px(100.)),
+            head: point(px(240.), px(180.)),
+            dragging: true,
+            click_bounds: Some(display),
+            resize: None,
+        };
+        assert!(selection.is_meaningful());
+        assert_eq!(
+            selection.bounds(),
+            Bounds::new(point(px(100.), px(100.)), size(px(140.), px(80.)))
+        );
     }
 
     #[test]
