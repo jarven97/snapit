@@ -291,6 +291,8 @@ pub fn render_annotation_style_bar(
     let delete_label = t!("overlay.delete").to_string();
 
     h_flex()
+        .h_full()
+        .justify_center()
         .px_2()
         .py_1()
         .gap_2()
