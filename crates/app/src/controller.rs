@@ -762,13 +762,23 @@ impl Controller {
             }
             Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
         }
-        if active.annotations.select_at(x, y) {
-            if double_click && active.annotations.begin_text_edit(x, y) {
-                cx.notify();
-                return;
+        if active.annotations.is_drawing_multi_arrow() {
+            active.annotations.click_multi_arrow(x, y, double_click);
+            if !active.annotations.is_drawing_multi_arrow() {
+                Self::resume_scroll_annotation_auto(active);
             }
-            active.annotations.begin_edit(x, y);
-        } else {
+            cx.notify();
+            return;
+        }
+        if double_click && active.annotations.remove_bend_at(x, y) {
+            cx.notify();
+            return;
+        }
+        if double_click && active.annotations.begin_text_edit(x, y) {
+            cx.notify();
+            return;
+        }
+        if active.annotations.begin_edit(x, y) == crate::annotate::EditStart::None {
             active.annotations.pointer_down(x, y);
         }
         cx.notify();
@@ -811,10 +821,19 @@ impl Controller {
         } else if active.annotations.is_dragging() {
             active.annotations.pointer_up();
         }
-        if !active.annotations.is_typing() {
+        if !active.annotations.is_typing() && !active.annotations.is_drawing_multi_arrow() {
             Self::resume_scroll_annotation_auto(active);
         }
         cx.notify();
+    }
+
+    pub fn hover_scroll_annotation(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        if active.annotations.pointer_hover(x, y) {
+            cx.notify();
+        }
     }
 
     pub fn shift_scroll_annotation_origin(&mut self, delta: i64, cx: &mut Context<Self>) {
@@ -911,6 +930,18 @@ impl Controller {
             return;
         };
         active.annotations.set_arrow_style(arrow_style);
+        cx.notify();
+    }
+
+    pub fn set_scroll_annotation_arrow_path(
+        &mut self,
+        arrow_path: crate::annotate::ArrowPath,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_arrow_path(arrow_path);
         cx.notify();
     }
 

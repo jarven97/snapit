@@ -825,6 +825,13 @@ impl OverlayView {
         // (and starts a move or a handle drag) instead of drawing over it.
         // Picking wins over the resize band and over double-click-to-copy,
         // both of which would otherwise swallow a click near the shapes.
+        if self.session.read(cx).annotations().is_drawing_multi_arrow() {
+            self.hover_handle = None;
+            self.session.update(cx, |session, cx| {
+                session.click_multi_arrow(event.position, event.click_count >= 2, cx);
+            });
+            return;
+        }
         let picking = !self.session.read(cx).multi_selection()
             && self
                 .session
@@ -995,13 +1002,22 @@ impl OverlayView {
             return;
         }
         if self.scroll_annotation.is_some() {
-            if event.pressed_button == Some(MouseButton::Left)
-                && let Some(local) = self.scroll_local(event.position, cx)
+            if let Some(local) = self.scroll_local(event.position, cx)
                 && let Some(controller) = self.scroll_controller()
             {
-                controller.update(cx, |controller, cx| {
-                    controller.move_scroll_annotation(local[0], local[1], cx)
-                });
+                if event.pressed_button == Some(MouseButton::Left) {
+                    controller.update(cx, |controller, cx| {
+                        controller.move_scroll_annotation(local[0], local[1], cx)
+                    });
+                } else if controller
+                    .read(cx)
+                    .scroll_annotations()
+                    .is_some_and(Layer::is_drawing_multi_arrow)
+                {
+                    controller.update(cx, |controller, cx| {
+                        controller.hover_scroll_annotation(local[0], local[1], cx)
+                    });
+                }
             }
             return;
         }
@@ -1014,6 +1030,12 @@ impl OverlayView {
         }
         let frame_ix = self.frame_ix;
         if event.pressed_button != Some(MouseButton::Left) {
+            if self.session.read(cx).annotations().is_drawing_multi_arrow() {
+                self.session.update(cx, |session, cx| {
+                    session.hover_annotation(event.position, cx);
+                });
+                return;
+            }
             self.update_hover_handle(event.position, cx);
             self.session.update(cx, |session, cx| {
                 session.set_hover(frame_ix, event.position, cx)
@@ -1165,14 +1187,43 @@ impl OverlayView {
             let Some(controller) = self.scroll_controller() else {
                 return;
             };
-            let typing = controller
+            let (typing, multi_arrow) = controller
                 .read(cx)
                 .scroll_annotations()
-                .is_some_and(Layer::is_typing);
+                .map_or((false, false), |layer| {
+                    (layer.is_typing(), layer.is_drawing_multi_arrow())
+                });
             let stroke = &event.keystroke;
             if stroke.modifiers.control || stroke.modifiers.platform {
                 if stroke.key.as_str() == "z" {
                     controller.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if multi_arrow {
+                let handled = match stroke.key.as_str() {
+                    "backspace" | "delete" => {
+                        controller.update(cx, |controller, cx| {
+                            controller.backspace_scroll_annotation(cx)
+                        });
+                        true
+                    }
+                    "enter" => {
+                        controller.update(cx, |controller, cx| {
+                            controller.commit_scroll_annotation(cx)
+                        });
+                        true
+                    }
+                    "escape" => {
+                        controller.update(cx, |controller, cx| {
+                            controller.cancel_scroll_annotation_draft(cx)
+                        });
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
                     cx.stop_propagation();
                 }
                 return;
@@ -1231,6 +1282,15 @@ impl OverlayView {
             && !stroke.modifiers.alt
             && !stroke.modifiers.shift;
         if !self.typing(cx) {
+            if plain
+                && matches!(stroke.key.as_str(), "backspace" | "delete")
+                && self.session.read(cx).annotations().is_drawing_multi_arrow()
+            {
+                self.session
+                    .update(cx, |session, cx| session.annotation_backspace(cx));
+                cx.stop_propagation();
+                return;
+            }
             // Delete removes the picked annotation; typing keeps backspace.
             if plain
                 && matches!(stroke.key.as_str(), "backspace" | "delete")
@@ -1727,6 +1787,18 @@ impl OverlayView {
                                         arrow_overlay.update(cx, |this, cx| {
                                             this.session.update(cx, |session, cx| {
                                                 session.set_annotation_arrow_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
+                                current_path: self.session.read(cx).annotations().arrow_path(),
+                                on_select_path: {
+                                    let path_overlay = overlay.clone();
+                                    Box::new(move |path, _, _, cx| {
+                                        path_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_arrow_path(path, cx)
                                             });
                                             this.schedule_style_persist(cx);
                                         });
@@ -2377,6 +2449,23 @@ impl OverlayView {
                             });
                         })
                     },
+                    current_path: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::ArrowPath::Curve, Layer::arrow_path),
+                    on_select_path: {
+                        let path_overlay = overlay.clone();
+                        Box::new(move |path, _, _, cx| {
+                            path_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_arrow_path(path, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                 }),
                 on_delete,
                 &theme,
@@ -2459,7 +2548,7 @@ impl OverlayView {
                 if controller
                     .read(cx)
                     .scroll_annotations()
-                    .is_some_and(Layer::is_typing)
+                    .is_some_and(|layer| layer.is_typing() || layer.is_drawing_multi_arrow())
                 {
                     controller.update(cx, |controller, cx| {
                         controller.cancel_scroll_annotation_draft(cx)
@@ -2475,7 +2564,7 @@ impl OverlayView {
                 if controller
                     .read(cx)
                     .scroll_annotations()
-                    .is_some_and(Layer::is_typing)
+                    .is_some_and(|layer| layer.is_typing() || layer.is_drawing_multi_arrow())
                 {
                     controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
                 } else {
@@ -2709,7 +2798,9 @@ impl Render for OverlayView {
             .overflow_hidden()
             .cursor(cursor)
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
-                if this.typing(cx) {
+                if this.typing(cx)
+                    || this.session.read(cx).annotations().is_drawing_multi_arrow()
+                {
                     this.style_open = false;
                     this.session
                         .update(cx, |session, cx| session.cancel_annotation_draft(cx));
@@ -2720,7 +2811,9 @@ impl Render for OverlayView {
                 this.request(SessionCommand::Cancel, cx);
             }))
             .on_action(cx.listener(|this, _: &ConfirmSelection, _, cx| {
-                if this.typing(cx) {
+                if this.typing(cx)
+                    || this.session.read(cx).annotations().is_drawing_multi_arrow()
+                {
                     this.style_open = false;
                     this.session
                         .update(cx, |session, _| session.finish_annotations());

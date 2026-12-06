@@ -307,6 +307,41 @@ fn deserialize_arrow_style<'de, D: serde::Deserializer<'de>>(
     Ok(ArrowStyle::parse(&value).unwrap_or_default())
 }
 
+/// Path interpolation style for bent / multi-point arrows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowPath {
+    /// Smooth curve passing through bend waypoints.
+    #[default]
+    Curve,
+    /// Crisp multi-segment polyline with subtle rounded corners.
+    Polyline,
+}
+
+impl ArrowPath {
+    pub const ALL: [Self; 2] = [Self::Curve, Self::Polyline];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Curve => "curve",
+            Self::Polyline => "polyline",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|path| path.as_str() == value.trim().to_ascii_lowercase())
+    }
+}
+
+fn deserialize_arrow_path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ArrowPath, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(ArrowPath::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -392,6 +427,8 @@ pub struct AnnotationConfig {
     pub arrow: AnnotationStyle,
     #[serde(default, deserialize_with = "deserialize_arrow_style")]
     pub arrow_style: ArrowStyle,
+    #[serde(default, deserialize_with = "deserialize_arrow_path")]
+    pub arrow_path: ArrowPath,
     #[serde(default = "default_line")]
     pub line: AnnotationStyle,
     #[serde(default = "default_pen")]
@@ -453,6 +490,7 @@ impl Default for AnnotationConfig {
             rect: style(AnnotationTool::Rect),
             arrow: style(AnnotationTool::Arrow),
             arrow_style: ArrowStyle::default(),
+            arrow_path: ArrowPath::default(),
             line: style(AnnotationTool::Line),
             pen: style(AnnotationTool::Pen),
             mosaic: style(AnnotationTool::Mosaic),
@@ -1477,6 +1515,16 @@ mod tests {
         }
         let unknown = Config::from_toml("[annotations]\narrow_style = \"zigzag\"\n").unwrap();
         assert_eq!(unknown.annotations.arrow_style, ArrowStyle::Classic);
+
+        for path in ArrowPath::ALL {
+            let mut config = Config::default();
+            config.annotations.arrow_path = path;
+            let written = config.to_toml().unwrap();
+            let reopened = Config::from_toml(&written).unwrap();
+            assert_eq!(reopened.annotations.arrow_path, path);
+        }
+        let unknown_path = Config::from_toml("[annotations]\narrow_path = \"spiral\"\n").unwrap();
+        assert_eq!(unknown_path.annotations.arrow_path, ArrowPath::Curve);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use snapit_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb, f16_bits_to_f32,
     f32_to_f16_bits,
 };
-pub use snapit_store::ArrowStyle;
+pub use snapit_store::{ArrowPath, ArrowStyle};
 use snapit_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
 use tiny_skia::{
     FillRule, IntSize, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap,
@@ -39,6 +39,10 @@ const HIT_SLACK: f32 = 6.0;
 const HANDLE_HIT: f32 = 7.0;
 /// Side of the square handle drawn on a picked annotation.
 const HANDLE_SIZE: f32 = 7.0;
+/// Movement threshold separating a click (multi-bend arrow) from a drag.
+const ARROW_DRAG_THRESHOLD: f32 = 6.0;
+/// Dragging a single bend handle within this distance of the chord snaps straight.
+const BEND_SNAP_STRAIGHT: f32 = 6.0;
 /// Bounded snapshot history; each entry is one pre-edit copy of the shapes.
 const HISTORY_LIMIT: usize = 64;
 
@@ -147,7 +151,8 @@ impl Default for Style {
 }
 
 /// Grab points on a picked annotation. Rectangles and mosaic blocks expose the
-/// eight box handles; arrows and lines expose their two endpoints.
+/// eight box handles; lines expose their two endpoints; arrows also expose a
+/// midpoint bend handle or individual bend waypoints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     NorthWest,
@@ -160,20 +165,29 @@ pub enum Handle {
     West,
     Start,
     End,
+    Midpoint,
+    Bend(usize),
 }
 
+impl Handle {
+    pub fn is_bend(self) -> bool {
+        matches!(self, Self::Midpoint | Self::Bend(_))
+    }
+}
+
+const MAX_HANDLES: usize = 16;
+
 /// The grab points of one shape, in a fixed buffer. Hit-testing and painting
-/// ask for these on every pointer move and every frame, and a `Vec` there was
-/// a heap allocation per call for at most eight entries.
+/// ask for these on every pointer move and every frame without heap allocation.
 pub struct Handles {
-    items: [(Handle, [f32; 2]); 8],
+    items: [(Handle, [f32; 2]); MAX_HANDLES],
     len: usize,
 }
 
 impl Handles {
     const fn new() -> Self {
         Self {
-            items: [(Handle::NorthWest, [0.0, 0.0]); 8],
+            items: [(Handle::NorthWest, [0.0, 0.0]); MAX_HANDLES],
             len: 0,
         }
     }
@@ -196,7 +210,7 @@ impl Handles {
 
 impl IntoIterator for Handles {
     type Item = (Handle, [f32; 2]);
-    type IntoIter = std::iter::Take<std::array::IntoIter<(Handle, [f32; 2]), 8>>;
+    type IntoIter = std::iter::Take<std::array::IntoIter<(Handle, [f32; 2]), MAX_HANDLES>>;
 
     fn into_iter(self) -> Self::IntoIter {
         IntoIterator::into_iter(self.items).take(self.len)
@@ -224,7 +238,9 @@ pub enum Shape {
     Arrow {
         from: [f32; 2],
         to: [f32; 2],
+        bends: Vec<[f32; 2]>,
         arrow_style: ArrowStyle,
+        arrow_path: ArrowPath,
         style: Style,
     },
     Line {
@@ -260,9 +276,14 @@ impl Shape {
                 let (w, h) = span(*from, *to);
                 w >= MIN_SPAN && h >= MIN_SPAN
             }
-            Self::Arrow { from, to, .. } | Self::Line { from, to, .. } => {
-                length(*from, *to) >= MIN_SPAN * 2.0
-            }
+            Self::Arrow {
+                from,
+                to,
+                bends,
+                arrow_path,
+                ..
+            } => polyline_length(&arrow_spine_points(*from, bends, *to, *arrow_path)) >= MIN_SPAN * 2.0,
+            Self::Line { from, to, .. } => length(*from, *to) >= MIN_SPAN * 2.0,
             Self::Pen { points, .. } => !points.is_empty(),
             Self::Text { text, .. } => !text.is_empty(),
             Self::Step { .. } => true,
@@ -310,22 +331,23 @@ impl Shape {
     pub(crate) fn extents(&self) -> (f32, f32, f32, f32) {
         match self {
             Self::Rect { from, to, .. }
-            | Self::Arrow { from, to, .. }
             | Self::Line { from, to, .. }
             | Self::Mosaic { from, to, .. } => aabb(*from, *to),
-            Self::Pen { points, .. } => {
-                let (mut x0, mut y0, mut x1, mut y1) = match points.first() {
-                    Some(p) => (p[0], p[1], p[0], p[1]),
-                    None => return (0.0, 0.0, 0.0, 0.0),
-                };
-                for p in points {
-                    x0 = x0.min(p[0]);
-                    y0 = y0.min(p[1]);
-                    x1 = x1.max(p[0]);
-                    y1 = y1.max(p[1]);
+            Self::Arrow {
+                from,
+                to,
+                bends,
+                arrow_path,
+                ..
+            } => {
+                if bends.is_empty() {
+                    aabb(*from, *to)
+                } else {
+                    let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
+                    points_aabb(&spine)
                 }
-                (x0, y0, x1 - x0, y1 - y0)
             }
+            Self::Pen { points, .. } => points_aabb(points),
             Self::Text { at, text, style } => {
                 let ems: f32 = text
                     .chars()
@@ -350,13 +372,24 @@ impl Shape {
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
         match self {
             Self::Rect { from, to, .. }
-            | Self::Arrow { from, to, .. }
             | Self::Line { from, to, .. }
             | Self::Mosaic { from, to, .. } => {
                 from[0] += dx;
                 from[1] += dy;
                 to[0] += dx;
                 to[1] += dy;
+            }
+            Self::Arrow {
+                from, to, bends, ..
+            } => {
+                from[0] += dx;
+                from[1] += dy;
+                to[0] += dx;
+                to[1] += dy;
+                for pt in bends {
+                    pt[0] += dx;
+                    pt[1] += dy;
+                }
             }
             Self::Pen { points, .. } => {
                 for p in points {
@@ -395,7 +428,23 @@ impl Shape {
                 handles.push(Handle::SouthWest, [x, by]);
                 handles.push(Handle::West, [x, cy]);
             }
-            Self::Arrow { from, to, .. } | Self::Line { from, to, .. } => {
+            Self::Arrow {
+                from, to, bends, ..
+            } => {
+                handles.push(Handle::Start, *from);
+                if bends.is_empty() {
+                    handles.push(
+                        Handle::Midpoint,
+                        [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5],
+                    );
+                } else {
+                    for (ix, pt) in bends.iter().enumerate() {
+                        handles.push(Handle::Bend(ix), *pt);
+                    }
+                }
+                handles.push(Handle::End, *to);
+            }
+            Self::Line { from, to, .. } => {
                 handles.push(Handle::Start, *from);
                 handles.push(Handle::End, *to);
             }
@@ -449,12 +498,35 @@ impl Shape {
                         bottom = y.max(top + min);
                     }
                     Handle::West => left = x.min(right - min),
-                    Handle::Start | Handle::End => {}
+                    Handle::Start | Handle::End | Handle::Midpoint | Handle::Bend(_) => {}
                 }
                 *from = [left, top];
                 *to = [right, bottom];
             }
-            Self::Arrow { from, to, .. } | Self::Line { from, to, .. } => match handle {
+            Self::Arrow {
+                from, to, bends, ..
+            } => match handle {
+                Handle::Start => *from = [x, y],
+                Handle::End => *to = [x, y],
+                Handle::Midpoint => {
+                    if point_to_segment(x, y, *from, *to) <= BEND_SNAP_STRAIGHT {
+                        bends.clear();
+                    } else {
+                        bends.clear();
+                        bends.push([x, y]);
+                    }
+                }
+                Handle::Bend(ix) => {
+                    if bends.len() == 1 && point_to_segment(x, y, *from, *to) <= BEND_SNAP_STRAIGHT
+                    {
+                        bends.clear();
+                    } else if let Some(slot) = bends.get_mut(ix) {
+                        *slot = [x, y];
+                    }
+                }
+                _ => {}
+            },
+            Self::Line { from, to, .. } => match handle {
                 Handle::Start => *from = [x, y],
                 Handle::End => *to = [x, y],
                 _ => {}
@@ -478,9 +550,18 @@ impl Shape {
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
             Self::Arrow {
-                from, to, style, ..
+                from,
+                to,
+                bends,
+                arrow_path,
+                style,
+                ..
             } => {
-                let (x, y, w, h) = aabb(*from, *to);
+                let (x, y, w, h) = if bends.is_empty() {
+                    aabb(*from, *to)
+                } else {
+                    points_aabb(&arrow_spine_points(*from, bends, *to, *arrow_path))
+                };
                 // The head's wings extend well past the stroke at large sizes.
                 let pad = arrow_head(style.size) * 0.56 + style.size / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
@@ -546,43 +627,53 @@ impl Shape {
             Self::Arrow {
                 from,
                 to,
+                bends,
                 arrow_style,
+                arrow_path,
                 style,
             } => {
+                let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
                 let body_slack = match arrow_style {
                     ArrowStyle::Tapered => style.size * 0.65 + HIT_SLACK,
                     _ => style.size / 2.0 + HIT_SLACK,
                 };
-                if point_to_segment(x, y, *from, *to) <= body_slack {
+                if spine
+                    .windows(2)
+                    .any(|pair| point_to_segment(x, y, pair[0], pair[1]) <= body_slack)
+                {
                     return true;
                 }
+                let total_len = polyline_length(&spine);
+                if total_len < MIN_SPAN {
+                    return false;
+                }
+                let head_cap = match arrow_style {
+                    ArrowStyle::Double => total_len * 0.45,
+                    _ => total_len * 0.8,
+                };
+                let head_len = match arrow_style {
+                    ArrowStyle::Tapered => (arrow_head(style.size) * 1.15).min(head_cap),
+                    _ => arrow_head(style.size).min(head_cap),
+                };
+                let end_head = spine_end_head(&spine, head_len);
                 match arrow_style {
-                    ArrowStyle::Classic | ArrowStyle::Dashed => {
-                        arrow_geometry(*from, *to, arrow_head(style.size)).is_some_and(
-                            |(_, head)| point_in_triangle([x, y], *to, head[0], head[1]),
-                        )
-                    }
-                    ArrowStyle::Tapered => {
-                        tapered_arrow_polygon(*from, *to, style.size).is_some_and(|poly| {
-                            point_in_triangle([x, y], poly[3], poly[2], poly[4])
+                    ArrowStyle::Classic | ArrowStyle::Dashed | ArrowStyle::Tapered => {
+                        end_head.is_some_and(|(tip, head)| {
+                            point_in_triangle([x, y], tip, head[0], head[1])
                         })
                     }
                     ArrowStyle::Open => {
                         let slack = style.size / 2.0 + HIT_SLACK;
-                        arrow_geometry(*from, *to, arrow_head(style.size)).is_some_and(
-                            |(_, head)| {
-                                point_to_segment(x, y, *to, head[0]) <= slack
-                                    || point_to_segment(x, y, *to, head[1]) <= slack
-                            },
-                        )
+                        end_head.is_some_and(|(tip, head)| {
+                            point_to_segment(x, y, tip, head[0]) <= slack
+                                || point_to_segment(x, y, tip, head[1]) <= slack
+                        })
                     }
                     ArrowStyle::Double => {
-                        let max_head = length(*from, *to) * 0.45;
-                        let head = arrow_head(style.size).min(max_head);
-                        arrow_geometry(*from, *to, head).is_some_and(|(_, h)| {
-                            point_in_triangle([x, y], *to, h[0], h[1])
-                        }) || arrow_geometry(*to, *from, head).is_some_and(|(_, h)| {
-                            point_in_triangle([x, y], *from, h[0], h[1])
+                        end_head.is_some_and(|(tip, head)| {
+                            point_in_triangle([x, y], tip, head[0], head[1])
+                        }) || spine_start_head(&spine, head_len).is_some_and(|(tip, head)| {
+                            point_in_triangle([x, y], tip, head[0], head[1])
                         })
                     }
                 }
@@ -614,6 +705,12 @@ pub struct Layer {
     shapes: Arc<Vec<Shape>>,
     draft: Option<Shape>,
     typing: bool,
+    /// Multi-point arrow drawing mode (click start -> click bend(s) -> double-click finish).
+    multi_arrow: bool,
+    /// Press origin of the current arrow gesture to distinguish click vs drag.
+    arrow_press: Option<[f32; 2]>,
+    /// Whether the current arrow press moved past the drag threshold.
+    arrow_dragged: bool,
     /// IME 预编辑区，draft 文本中的字节范围。
     marked: Option<Range<usize>>,
     /// Remembered defaults for the next annotation of each tool.
@@ -777,6 +874,61 @@ impl Layer {
         } else {
             self.defaults.arrow_style = arrow_style;
         }
+    }
+
+    pub fn arrow_path(&self) -> ArrowPath {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Arrow { arrow_path, .. }) => *arrow_path,
+            _ => self.defaults.arrow_path,
+        }
+    }
+
+    pub fn set_arrow_path(&mut self, arrow_path: ArrowPath) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Arrow {
+                arrow_path: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == arrow_path {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Arrow {
+                    arrow_path: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = arrow_path;
+                }
+            }
+        } else {
+            self.defaults.arrow_path = arrow_path;
+            if let Some(Shape::Arrow {
+                arrow_path: slot, ..
+            }) = self.draft.as_mut()
+            {
+                *slot = arrow_path;
+            }
+        }
+    }
+
+    /// Double-clicking a bend waypoint handle removes that bend.
+    pub fn remove_bend_at(&mut self, x: f32, y: f32) -> bool {
+        let Some(ix) = self.selected else {
+            return false;
+        };
+        let Some(Handle::Bend(bend_ix)) = self.shapes.get(ix).and_then(|s| s.handle_at(x, y)) else {
+            return false;
+        };
+        self.snapshot();
+        if let Some(Shape::Arrow { bends, .. }) = Arc::make_mut(&mut self.shapes).get_mut(ix) {
+            if bend_ix < bends.len() {
+                bends.remove(bend_ix);
+                return true;
+            }
+        }
+        self.discard_snapshot();
+        false
     }
 
     /// One undo step per style gesture. A palette click and every tick of a
@@ -1023,8 +1175,13 @@ impl Layer {
         self.typing
     }
 
+    pub fn is_drawing_multi_arrow(&self) -> bool {
+        self.multi_arrow
+    }
+
     pub fn is_dragging(&self) -> bool {
         !self.typing
+            && !self.multi_arrow
             && matches!(
                 self.draft,
                 Some(
@@ -1045,11 +1202,65 @@ impl Layer {
         &self.shapes
     }
 
+    /// Handles a click while in multi-bend arrow mode (click start -> click
+    /// bend(s) -> double-click finish). Returns true when consumed.
+    pub fn click_multi_arrow(&mut self, x: f32, y: f32, double_click: bool) -> bool {
+        if !self.multi_arrow {
+            return false;
+        }
+        let p = [x, y];
+        if double_click {
+            if let Some(Shape::Arrow { from, to, bends, .. }) = self.draft.as_mut() {
+                // The first click of a double-click already placed a bend at `p`.
+                if bends.last().is_some_and(|last| length(*last, p) <= 8.0) {
+                    bends.pop();
+                }
+                let last_anchor = bends.last().copied().unwrap_or(*from);
+                if length(last_anchor, p) >= MIN_SPAN {
+                    *to = p;
+                } else if let Some(prev) = bends.pop() {
+                    *to = prev;
+                }
+            }
+            self.multi_arrow = false;
+            self.arrow_press = None;
+            self.arrow_dragged = false;
+            self.commit();
+            return true;
+        }
+        if let Some(Shape::Arrow { from, to, bends, .. }) = self.draft.as_mut() {
+            let last_anchor = bends.last().copied().unwrap_or(*from);
+            if length(last_anchor, p) >= MIN_SPAN && bends.len() < MAX_HANDLES.saturating_sub(2) {
+                bends.push(p);
+            }
+            *to = p;
+        }
+        true
+    }
+
+    /// Updates the rubber-band tip while placing a multi-bend arrow.
+    pub fn pointer_hover(&mut self, x: f32, y: f32) -> bool {
+        if !self.multi_arrow {
+            return false;
+        }
+        if let Some(Shape::Arrow { to, .. }) = self.draft.as_mut() {
+            *to = [x, y];
+            return true;
+        }
+        false
+    }
+
     pub fn pointer_down(&mut self, x: f32, y: f32) {
+        if self.multi_arrow {
+            self.click_multi_arrow(x, y, false);
+            return;
+        }
         self.end_edit();
         self.commit();
         let p = [x, y];
         self.selected = None;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
         let style = self.default_style(self.tool);
         match self.tool {
             Tool::Rect => {
@@ -1060,10 +1271,13 @@ impl Layer {
                 })
             }
             Tool::Arrow => {
+                self.arrow_press = Some(p);
                 self.draft = Some(Shape::Arrow {
                     from: p,
                     to: p,
+                    bends: Vec::new(),
                     arrow_style: self.defaults.arrow_style,
+                    arrow_path: self.defaults.arrow_path,
                     style,
                 })
             }
@@ -1112,6 +1326,11 @@ impl Layer {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        if let Some(origin) = self.arrow_press
+            && length(origin, [x, y]) >= ARROW_DRAG_THRESHOLD
+        {
+            self.arrow_dragged = true;
+        }
         match self.draft.as_mut() {
             Some(
                 Shape::Rect { to, .. }
@@ -1132,6 +1351,21 @@ impl Layer {
     }
 
     pub fn pointer_up(&mut self) {
+        if self.multi_arrow {
+            return;
+        }
+        if self.arrow_press.take().is_some()
+            && matches!(self.draft, Some(Shape::Arrow { .. }))
+        {
+            if self.arrow_dragged {
+                self.arrow_dragged = false;
+                self.commit();
+            } else {
+                // A plain click with the Arrow tool enters multi-bend mode.
+                self.multi_arrow = true;
+            }
+            return;
+        }
         if !self.typing {
             self.commit();
         }
@@ -1148,6 +1382,16 @@ impl Layer {
     }
 
     pub fn backspace(&mut self) {
+        if self.multi_arrow {
+            let empty = match self.draft.as_mut() {
+                Some(Shape::Arrow { bends, .. }) => bends.pop().is_none(),
+                _ => true,
+            };
+            if empty {
+                self.cancel_draft();
+            }
+            return;
+        }
         if !self.typing {
             return;
         }
@@ -1236,6 +1480,9 @@ impl Layer {
 
     pub fn undo(&mut self) {
         self.selected = None;
+        self.multi_arrow = false;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
         if let Some(shift) = self.shift.take()
             && !shift.moved
         {
@@ -1266,6 +1513,9 @@ impl Layer {
         self.shapes = Arc::default();
         self.draft = None;
         self.typing = false;
+        self.multi_arrow = false;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
         self.marked = None;
         self.selected = None;
         self.editing = None;
@@ -1291,6 +1541,10 @@ impl Layer {
         if let Some(draft) = self.draft.as_mut() {
             draft.shift(dx, dy);
         }
+        if let Some(origin) = self.arrow_press.as_mut() {
+            origin[0] += dx;
+            origin[1] += dy;
+        }
         // Keep an in-flight drag anchored to the same screen pixels.
         if let Some(shift) = self.shift.as_mut() {
             shift.original.shift(dx, dy);
@@ -1304,6 +1558,9 @@ impl Layer {
 
     pub fn commit(&mut self) {
         self.typing = false;
+        self.multi_arrow = false;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
         self.marked = None;
         let Some(shape) = self.draft.take() else {
             return;
@@ -1334,6 +1591,9 @@ impl Layer {
     pub fn cancel_draft(&mut self) {
         self.draft = None;
         self.typing = false;
+        self.multi_arrow = false;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
         self.marked = None;
         if self.editing.take().is_some() {
             self.discard_snapshot();
@@ -1411,9 +1671,20 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
             Shape::Arrow {
                 from,
                 to,
+                bends,
                 arrow_style,
+                arrow_path,
                 style,
-            } => stroke_arrow(&mut pixmap, *from, *to, *arrow_style, scale, *style),
+            } => stroke_arrow(
+                &mut pixmap,
+                *from,
+                bends,
+                *to,
+                *arrow_style,
+                *arrow_path,
+                scale,
+                *style,
+            ),
             // A straight line is a two-point pen stroke: same round caps and
             // width handling in both the baked and the live renderers.
             Shape::Line { from, to, style } => {
@@ -1580,9 +1851,20 @@ pub fn bake_hdr(
             Shape::Arrow {
                 from,
                 to,
+                bends,
                 arrow_style,
+                arrow_path,
                 style,
-            } => stroke_arrow(&mut layer, *from, *to, *arrow_style, scale, *style),
+            } => stroke_arrow(
+                &mut layer,
+                *from,
+                bends,
+                *to,
+                *arrow_style,
+                *arrow_path,
+                scale,
+                *style,
+            ),
             Shape::Line { from, to, style } => stroke_pen(&mut layer, &[*from, *to], scale, *style),
             Shape::Pen { points, style } => stroke_pen(&mut layer, points, scale, *style),
             Shape::Text { at, text, style } => {
@@ -1981,12 +2263,24 @@ pub(crate) fn paint_layer_zoomed_clipped(
             Shape::Arrow {
                 from,
                 to,
+                bends,
                 arrow_style,
+                arrow_path,
                 style,
             } => {
                 let mut scaled = *style;
                 scaled.size *= zoom;
-                paint_gpui_arrow(window, origin, z(*from), z(*to), *arrow_style, scaled);
+                let scaled_bends: Vec<[f32; 2]> = bends.iter().map(|pt| z(*pt)).collect();
+                paint_gpui_arrow(
+                    window,
+                    origin,
+                    z(*from),
+                    &scaled_bends,
+                    z(*to),
+                    *arrow_style,
+                    *arrow_path,
+                    scaled,
+                );
             }
             Shape::Line { from, to, style } => paint_gpui_pen(
                 window,
@@ -2063,20 +2357,52 @@ pub(crate) fn paint_layer_zoomed_clipped(
     // a picked shape has any, so this doubles as the pick check.
     let handles = layer.selected_handles();
     if !handles.is_empty() {
-        for (_, at) in handles {
+        for (kind, at) in handles {
             if at[0] < clip[0] || at[0] > clip[2] || at[1] < clip[1] || at[1] > clip[3] {
                 continue;
             }
             let center = point(origin.x + px(at[0] * zoom), origin.y + px(at[1] * zoom));
-            let box_ = Bounds::new(
-                point(
-                    center.x - px(HANDLE_SIZE / 2.0),
-                    center.y - px(HANDLE_SIZE / 2.0),
-                ),
-                size(px(HANDLE_SIZE), px(HANDLE_SIZE)),
+            if kind.is_bend() {
+                let r = px(HANDLE_SIZE * 0.55);
+                let outer = Bounds::new(point(center.x - r, center.y - r), size(r * 2., r * 2.));
+                let inner_r = px((HANDLE_SIZE * 0.55 - 1.5).max(1.5));
+                let inner = Bounds::new(
+                    point(center.x - inner_r, center.y - inner_r),
+                    size(inner_r * 2., inner_r * 2.),
+                );
+                window.paint_quad(fill(outer, rgb(0x3B82F6)).corner_radii(r));
+                window.paint_quad(fill(inner, rgb(0xFFFFFF)).corner_radii(inner_r));
+            } else {
+                let box_ = Bounds::new(
+                    point(
+                        center.x - px(HANDLE_SIZE / 2.0),
+                        center.y - px(HANDLE_SIZE / 2.0),
+                    ),
+                    size(px(HANDLE_SIZE), px(HANDLE_SIZE)),
+                );
+                window.paint_quad(fill(box_, rgb(0xFFFFFF)));
+                stroke_gpui_box(window, box_, rgb(0x3B82F6), px(1.));
+            }
+        }
+    }
+    // While placing a multi-bend arrow, show placed anchor waypoints clearly.
+    if layer.is_drawing_multi_arrow()
+        && let Some(Shape::Arrow { from, bends, .. }) = layer.draft.as_ref()
+    {
+        for at in std::iter::once(from).chain(bends.iter()) {
+            if at[0] < clip[0] || at[0] > clip[2] || at[1] < clip[1] || at[1] > clip[3] {
+                continue;
+            }
+            let center = point(origin.x + px(at[0] * zoom), origin.y + px(at[1] * zoom));
+            let r = px(HANDLE_SIZE * 0.5);
+            let outer = Bounds::new(point(center.x - r, center.y - r), size(r * 2., r * 2.));
+            let inner_r = px((HANDLE_SIZE * 0.5 - 1.5).max(1.5));
+            let inner = Bounds::new(
+                point(center.x - inner_r, center.y - inner_r),
+                size(inner_r * 2., inner_r * 2.),
             );
-            window.paint_quad(fill(box_, rgb(0xFFFFFF)));
-            stroke_gpui_box(window, box_, rgb(0x3B82F6), px(1.));
+            window.paint_quad(fill(outer, rgb(0x3B82F6)).corner_radii(r));
+            window.paint_quad(fill(inner, rgb(0xFFFFFF)).corner_radii(inner_r));
         }
     }
 }
@@ -2113,26 +2439,60 @@ fn text_edit_box(pos: Point<Pixels>, text_width: Pixels, font_size: Pixels) -> B
     Bounds::new(point(pos.x - pad, pos.y - pad), size(width, height))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_gpui_arrow(
     window: &mut Window,
     origin: Point<Pixels>,
     from: [f32; 2],
+    bends: &[[f32; 2]],
     to: [f32; 2],
     arrow_style: ArrowStyle,
+    arrow_path: ArrowPath,
     style: Style,
 ) {
-    paint_gpui_arrow_rgba(window, origin, from, to, arrow_style, style.size, rgb(style.color));
+    paint_gpui_arrow_rgba(
+        window,
+        origin,
+        from,
+        bends,
+        to,
+        arrow_style,
+        arrow_path,
+        style.size,
+        rgb(style.color),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_gpui_arrow_rgba(
     window: &mut Window,
     origin: Point<Pixels>,
     from: [f32; 2],
+    bends: &[[f32; 2]],
     to: [f32; 2],
     arrow_style: ArrowStyle,
+    arrow_path: ArrowPath,
     stroke_size: f32,
     color: gpui_kit::Rgba,
 ) {
+    let spine = arrow_spine_points(from, bends, to, arrow_path);
+    let total_len = polyline_length(&spine);
+    if total_len < MIN_SPAN {
+        return;
+    }
+    let stroke_polyline = |window: &mut Window, pts: &[[f32; 2]]| {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut line = PathBuilder::stroke(px(stroke_size));
+        line.move_to(gpui_pt(origin, pts[0]));
+        for pt in &pts[1..] {
+            line.line_to(gpui_pt(origin, *pt));
+        }
+        if let Ok(path) = line.build() {
+            window.paint_path(path, color);
+        }
+    };
     let fill_tri = |window: &mut Window, tip: [f32; 2], head: [[f32; 2]; 2]| {
         let mut fill_head = PathBuilder::fill();
         fill_head.move_to(gpui_pt(origin, tip));
@@ -2145,19 +2505,16 @@ fn paint_gpui_arrow_rgba(
     };
     match arrow_style {
         ArrowStyle::Classic => {
-            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let mut line = PathBuilder::stroke(px(stroke_size));
-            line.move_to(gpui_pt(origin, from));
-            line.line_to(gpui_pt(origin, shaft));
-            if let Ok(path) = line.build() {
-                window.paint_path(path, color);
-            }
-            fill_tri(window, to, head);
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+            stroke_polyline(window, &shaft);
+            fill_tri(window, tip, head);
         }
         ArrowStyle::Tapered => {
-            let Some(poly) = tapered_arrow_polygon(from, to, stroke_size) else {
+            let Some(poly) = tapered_spine_polygon(&spine, stroke_size) else {
                 return;
             };
             let mut fill_body = PathBuilder::fill();
@@ -2171,30 +2528,28 @@ fn paint_gpui_arrow_rgba(
             }
         }
         ArrowStyle::Open => {
-            let Some((_, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let mut shaft = PathBuilder::stroke(px(stroke_size));
-            shaft.move_to(gpui_pt(origin, from));
-            shaft.line_to(gpui_pt(origin, to));
-            if let Ok(path) = shaft.build() {
-                window.paint_path(path, color);
-            }
+            stroke_polyline(window, &spine);
             let mut chevron = PathBuilder::stroke(px(stroke_size));
             chevron.move_to(gpui_pt(origin, head[0]));
-            chevron.line_to(gpui_pt(origin, to));
+            chevron.line_to(gpui_pt(origin, tip));
             chevron.line_to(gpui_pt(origin, head[1]));
             if let Ok(path) = chevron.build() {
                 window.paint_path(path, color);
             }
         }
         ArrowStyle::Dashed => {
-            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
             let dash = (stroke_size * 2.4).max(5.0);
             let gap = (stroke_size * 1.7).max(4.0);
-            for (a, b) in dashed_segments(&[from, shaft], dash, gap) {
+            for (a, b) in dashed_segments(&shaft, dash, gap) {
                 let mut seg = PathBuilder::stroke(px(stroke_size));
                 seg.move_to(gpui_pt(origin, a));
                 seg.line_to(gpui_pt(origin, b));
@@ -2202,28 +2557,20 @@ fn paint_gpui_arrow_rgba(
                     window.paint_path(path, color);
                 }
             }
-            fill_tri(window, to, head);
+            fill_tri(window, tip, head);
         }
         ArrowStyle::Double => {
-            let len = length(from, to);
-            if len < MIN_SPAN {
-                return;
-            }
-            let head_len = arrow_head(stroke_size).min(len * 0.45);
-            let Some((shaft_end, end_head)) = arrow_geometry(from, to, head_len) else {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.45);
+            let Some((end_tip, end_head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let Some((shaft_start, start_head)) = arrow_geometry(to, from, head_len) else {
+            let Some((start_tip, start_head)) = spine_start_head(&spine, head_len) else {
                 return;
             };
-            let mut line = PathBuilder::stroke(px(stroke_size));
-            line.move_to(gpui_pt(origin, shaft_start));
-            line.line_to(gpui_pt(origin, shaft_end));
-            if let Ok(path) = line.build() {
-                window.paint_path(path, color);
-            }
-            fill_tri(window, to, end_head);
-            fill_tri(window, from, start_head);
+            let shaft = trim_polyline(&spine, head_len * 0.55, head_len * 0.55);
+            stroke_polyline(window, &shaft);
+            fill_tri(window, end_tip, end_head);
+            fill_tri(window, start_tip, start_head);
         }
     }
 }
@@ -2243,7 +2590,6 @@ pub(crate) fn paint_arrow_style_preview(
     let to = [w - pad_x, pad_y];
     match arrow_style {
         ArrowStyle::Dashed => {
-            // Compact dash rhythm tuned for 16px toolbar icons.
             let Some((shaft, head)) = arrow_geometry(from, to, 6.2) else {
                 return;
             };
@@ -2264,7 +2610,50 @@ pub(crate) fn paint_arrow_style_preview(
                 window.paint_path(path, color);
             }
         }
-        _ => paint_gpui_arrow_rgba(window, bounds.origin, from, to, arrow_style, 1.6, color),
+        _ => paint_gpui_arrow_rgba(
+            window,
+            bounds.origin,
+            from,
+            &[],
+            to,
+            arrow_style,
+            ArrowPath::Curve,
+            1.6,
+            color,
+        ),
+    }
+}
+
+/// Paints a compact vector icon of `arrow_path` (curve vs polyline) for toolbars.
+pub(crate) fn paint_arrow_path_preview(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    arrow_path: ArrowPath,
+    color: gpui_kit::Rgba,
+) {
+    let w = bounds.size.width.as_f32();
+    let h = bounds.size.height.as_f32();
+    let from = [w * 0.15, h * 0.78];
+    let bend = [w * 0.32, h * 0.22];
+    let to = [w * 0.85, h * 0.32];
+    let spine = arrow_spine_points(from, &[bend], to, arrow_path);
+    let mut line = PathBuilder::stroke(px(1.6));
+    line.move_to(gpui_pt(bounds.origin, spine[0]));
+    for pt in &spine[1..] {
+        line.line_to(gpui_pt(bounds.origin, *pt));
+    }
+    if let Ok(path) = line.build() {
+        window.paint_path(path, color);
+    }
+    if let Some((tip, head)) = spine_end_head(&spine, 5.2) {
+        let mut tri = PathBuilder::fill();
+        tri.move_to(gpui_pt(bounds.origin, tip));
+        tri.line_to(gpui_pt(bounds.origin, head[0]));
+        tri.line_to(gpui_pt(bounds.origin, head[1]));
+        tri.close();
+        if let Ok(path) = tri.build() {
+            window.paint_path(path, color);
+        }
     }
 }
 
@@ -2641,16 +3030,37 @@ fn stroke_rect(pixmap: &mut Pixmap, from: [f32; 2], to: [f32; 2], scale: f32, st
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stroke_arrow(
     pixmap: &mut Pixmap,
     from: [f32; 2],
+    bends: &[[f32; 2]],
     to: [f32; 2],
     arrow_style: ArrowStyle,
+    arrow_path: ArrowPath,
     scale: f32,
     style: Style,
 ) {
+    let spine = arrow_spine_points(from, bends, to, arrow_path);
+    let total_len = polyline_length(&spine);
+    if total_len < MIN_SPAN {
+        return;
+    }
     let paint = paint_color(style.color);
     let stroke = stroke_style(scale, style.size);
+    let stroke_polyline = |pixmap: &mut Pixmap, pts: &[[f32; 2]]| {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut line = SkiaPath::new();
+        line.move_to(pts[0][0] * scale, pts[0][1] * scale);
+        for pt in &pts[1..] {
+            line.line_to(pt[0] * scale, pt[1] * scale);
+        }
+        if let Some(path) = line.finish() {
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    };
     let fill_tri = |pixmap: &mut Pixmap, tip: [f32; 2], head: [[f32; 2]; 2]| {
         let mut tri = SkiaPath::new();
         tri.move_to(tip[0] * scale, tip[1] * scale);
@@ -2663,19 +3073,16 @@ fn stroke_arrow(
     };
     match arrow_style {
         ArrowStyle::Classic => {
-            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+            let head_len = arrow_head(style.size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let mut line = SkiaPath::new();
-            line.move_to(from[0] * scale, from[1] * scale);
-            line.line_to(shaft[0] * scale, shaft[1] * scale);
-            if let Some(path) = line.finish() {
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
-            fill_tri(pixmap, to, head);
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+            stroke_polyline(pixmap, &shaft);
+            fill_tri(pixmap, tip, head);
         }
         ArrowStyle::Tapered => {
-            let Some(poly) = tapered_arrow_polygon(from, to, style.size) else {
+            let Some(poly) = tapered_spine_polygon(&spine, style.size) else {
                 return;
             };
             let mut path = SkiaPath::new();
@@ -2689,30 +3096,28 @@ fn stroke_arrow(
             }
         }
         ArrowStyle::Open => {
-            let Some((_, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+            let head_len = arrow_head(style.size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let mut shaft = SkiaPath::new();
-            shaft.move_to(from[0] * scale, from[1] * scale);
-            shaft.line_to(to[0] * scale, to[1] * scale);
-            if let Some(path) = shaft.finish() {
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
+            stroke_polyline(pixmap, &spine);
             let mut chevron = SkiaPath::new();
             chevron.move_to(head[0][0] * scale, head[0][1] * scale);
-            chevron.line_to(to[0] * scale, to[1] * scale);
+            chevron.line_to(tip[0] * scale, tip[1] * scale);
             chevron.line_to(head[1][0] * scale, head[1][1] * scale);
             if let Some(path) = chevron.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
         }
         ArrowStyle::Dashed => {
-            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+            let head_len = arrow_head(style.size).min(total_len * 0.8);
+            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
             let dash = (style.size * 2.4).max(5.0);
             let gap = (style.size * 1.7).max(4.0);
-            for (a, b) in dashed_segments(&[from, shaft], dash, gap) {
+            for (a, b) in dashed_segments(&shaft, dash, gap) {
                 let mut seg = SkiaPath::new();
                 seg.move_to(a[0] * scale, a[1] * scale);
                 seg.line_to(b[0] * scale, b[1] * scale);
@@ -2720,28 +3125,20 @@ fn stroke_arrow(
                     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
                 }
             }
-            fill_tri(pixmap, to, head);
+            fill_tri(pixmap, tip, head);
         }
         ArrowStyle::Double => {
-            let len = length(from, to);
-            if len < MIN_SPAN {
-                return;
-            }
-            let head_len = arrow_head(style.size).min(len * 0.45);
-            let Some((shaft_end, end_head)) = arrow_geometry(from, to, head_len) else {
+            let head_len = arrow_head(style.size).min(total_len * 0.45);
+            let Some((end_tip, end_head)) = spine_end_head(&spine, head_len) else {
                 return;
             };
-            let Some((shaft_start, start_head)) = arrow_geometry(to, from, head_len) else {
+            let Some((start_tip, start_head)) = spine_start_head(&spine, head_len) else {
                 return;
             };
-            let mut line = SkiaPath::new();
-            line.move_to(shaft_start[0] * scale, shaft_start[1] * scale);
-            line.line_to(shaft_end[0] * scale, shaft_end[1] * scale);
-            if let Some(path) = line.finish() {
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
-            fill_tri(pixmap, to, end_head);
-            fill_tri(pixmap, from, start_head);
+            let shaft = trim_polyline(&spine, head_len * 0.55, head_len * 0.55);
+            stroke_polyline(pixmap, &shaft);
+            fill_tri(pixmap, end_tip, end_head);
+            fill_tri(pixmap, start_tip, start_head);
         }
     }
 }
@@ -3192,33 +3589,285 @@ fn arrow_geometry(from: [f32; 2], to: [f32; 2], head: f32) -> Option<([f32; 2], 
     ))
 }
 
-/// 7-vertex filled tapered arrow polygon: narrow tail tapering smoothly into a
-/// swept triangular head.
-fn tapered_arrow_polygon(from: [f32; 2], to: [f32; 2], width: f32) -> Option<[[f32; 2]; 7]> {
-    let len = length(from, to);
-    if len < MIN_SPAN {
+/// Builds the sampled spine polyline for an arrow from `from` through `bends` to `to`.
+fn arrow_spine_points(
+    from: [f32; 2],
+    bends: &[[f32; 2]],
+    to: [f32; 2],
+    path: ArrowPath,
+) -> Vec<[f32; 2]> {
+    if bends.is_empty() {
+        return vec![from, to];
+    }
+    let mut ctrl = Vec::with_capacity(bends.len() + 2);
+    ctrl.push(from);
+    ctrl.extend_from_slice(bends);
+    ctrl.push(to);
+
+    match path {
+        ArrowPath::Polyline => ctrl,
+        ArrowPath::Curve => {
+            if ctrl.len() == 3 {
+                // Quadratic Bézier passing through `ctrl[1]` at t = 0.5.
+                let p0 = ctrl[0];
+                let pm = ctrl[1];
+                let p2 = ctrl[2];
+                let c = [
+                    2.0 * pm[0] - 0.5 * (p0[0] + p2[0]),
+                    2.0 * pm[1] - 0.5 * (p0[1] + p2[1]),
+                ];
+                const STEPS: usize = 24;
+                let mut out = Vec::with_capacity(STEPS + 1);
+                for i in 0..=STEPS {
+                    let t = i as f32 / STEPS as f32;
+                    let u = 1.0 - t;
+                    out.push([
+                        u * u * p0[0] + 2.0 * u * t * c[0] + t * t * p2[0],
+                        u * u * p0[1] + 2.0 * u * t * c[1] + t * t * p2[1],
+                    ]);
+                }
+                return out;
+            }
+            // Centripetal Catmull-Rom spline passing through every waypoint.
+            let n = ctrl.len();
+            let first_phantom = [
+                2.0 * ctrl[0][0] - ctrl[1][0],
+                2.0 * ctrl[0][1] - ctrl[1][1],
+            ];
+            let last_phantom = [
+                2.0 * ctrl[n - 1][0] - ctrl[n - 2][0],
+                2.0 * ctrl[n - 1][1] - ctrl[n - 2][1],
+            ];
+            let mut ext = Vec::with_capacity(n + 2);
+            ext.push(first_phantom);
+            ext.extend_from_slice(&ctrl);
+            ext.push(last_phantom);
+
+            const STEPS: usize = 16;
+            let mut out = Vec::with_capacity((n - 1) * STEPS + 1);
+            out.push(ctrl[0]);
+            for seg in 0..(n - 1) {
+                let p0 = ext[seg];
+                let p1 = ext[seg + 1];
+                let p2 = ext[seg + 2];
+                let p3 = ext[seg + 3];
+                let d01 = length(p0, p1).max(1e-3).sqrt();
+                let d12 = length(p1, p2).max(1e-3).sqrt();
+                let d23 = length(p2, p3).max(1e-3).sqrt();
+                let t0 = 0.0_f32;
+                let t1 = t0 + d01;
+                let t2 = t1 + d12;
+                let t3 = t2 + d23;
+                for i in 1..=STEPS {
+                    let t = t1 + (t2 - t1) * (i as f32 / STEPS as f32);
+                    let lerp = |a: [f32; 2], b: [f32; 2], ta: f32, tb: f32| {
+                        let denom = (tb - ta).max(1e-4);
+                        let w1 = (tb - t) / denom;
+                        let w2 = (t - ta) / denom;
+                        [a[0] * w1 + b[0] * w2, a[1] * w1 + b[1] * w2]
+                    };
+                    let a1 = lerp(p0, p1, t0, t1);
+                    let a2 = lerp(p1, p2, t1, t2);
+                    let a3 = lerp(p2, p3, t2, t3);
+                    let b1 = lerp(a1, a2, t0, t2);
+                    let b2 = lerp(a2, a3, t1, t3);
+                    out.push(lerp(b1, b2, t1, t2));
+                }
+            }
+            out
+        }
+    }
+}
+
+fn polyline_length(points: &[[f32; 2]]) -> f32 {
+    points.windows(2).map(|pair| length(pair[0], pair[1])).sum()
+}
+
+fn points_aabb(points: &[[f32; 2]]) -> (f32, f32, f32, f32) {
+    let Some(first) = points.first() else {
+        return (0.0, 0.0, 0.0, 0.0);
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (first[0], first[1], first[0], first[1]);
+    for p in &points[1..] {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+fn point_from_start(points: &[[f32; 2]], dist: f32) -> [f32; 2] {
+    if points.is_empty() {
+        return [0.0, 0.0];
+    }
+    if dist <= 0.0 || points.len() == 1 {
+        return points[0];
+    }
+    let mut rem = dist;
+    for pair in points.windows(2) {
+        let seg = length(pair[0], pair[1]);
+        if seg >= rem && seg > 1e-5 {
+            let t = rem / seg;
+            return [
+                pair[0][0] + (pair[1][0] - pair[0][0]) * t,
+                pair[0][1] + (pair[1][1] - pair[0][1]) * t,
+            ];
+        }
+        rem -= seg;
+    }
+    *points.last().unwrap()
+}
+
+fn point_from_end(points: &[[f32; 2]], dist: f32) -> [f32; 2] {
+    let total = polyline_length(points);
+    point_from_start(points, (total - dist).max(0.0))
+}
+
+fn trim_polyline(points: &[[f32; 2]], trim_start: f32, trim_end: f32) -> Vec<[f32; 2]> {
+    let total = polyline_length(points);
+    let start_d = trim_start.max(0.0);
+    let end_d = (total - trim_end.max(0.0)).max(start_d);
+    if points.len() < 2 || end_d - start_d < 1e-4 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(points.len());
+    out.push(point_from_start(points, start_d));
+    let mut acc = 0.0_f32;
+    for pair in points.windows(2) {
+        let seg = length(pair[0], pair[1]);
+        let next_acc = acc + seg;
+        if next_acc > start_d + 1e-4 && next_acc < end_d - 1e-4 {
+            out.push(pair[1]);
+        }
+        acc = next_acc;
+    }
+    out.push(point_from_start(points, end_d));
+    out
+}
+
+fn spine_end_head(spine: &[[f32; 2]], head_len: f32) -> Option<([f32; 2], [[f32; 2]; 2])> {
+    if spine.len() < 2 {
         return None;
     }
-    let ux = (to[0] - from[0]) / len;
-    let uy = (to[1] - from[1]) / len;
+    let tip = *spine.last()?;
+    let ref_pt = point_from_end(spine, head_len.max(MIN_SPAN));
+    let len = length(ref_pt, tip);
+    if len < 1e-4 {
+        return None;
+    }
+    let ux = (tip[0] - ref_pt[0]) / len;
+    let uy = (tip[1] - ref_pt[1]) / len;
     let px = -uy;
     let py = ux;
-    let head = (arrow_head(width) * 1.15).min(len * 0.8);
+    let back = [tip[0] - ux * head_len, tip[1] - uy * head_len];
+    let wing = head_len * 0.45;
+    Some((
+        tip,
+        [
+            [back[0] + px * wing, back[1] + py * wing],
+            [back[0] - px * wing, back[1] - py * wing],
+        ],
+    ))
+}
+
+fn spine_start_head(spine: &[[f32; 2]], head_len: f32) -> Option<([f32; 2], [[f32; 2]; 2])> {
+    if spine.len() < 2 {
+        return None;
+    }
+    let tip = spine[0];
+    let ref_pt = point_from_start(spine, head_len.max(MIN_SPAN));
+    let len = length(ref_pt, tip);
+    if len < 1e-4 {
+        return None;
+    }
+    let ux = (tip[0] - ref_pt[0]) / len;
+    let uy = (tip[1] - ref_pt[1]) / len;
+    let px = -uy;
+    let py = ux;
+    let back = [tip[0] - ux * head_len, tip[1] - uy * head_len];
+    let wing = head_len * 0.45;
+    Some((
+        tip,
+        [
+            [back[0] + px * wing, back[1] + py * wing],
+            [back[0] - px * wing, back[1] - py * wing],
+        ],
+    ))
+}
+
+/// Filled tapered arrow polygon along an arbitrary straight or curved spine.
+fn tapered_spine_polygon(spine: &[[f32; 2]], width: f32) -> Option<Vec<[f32; 2]>> {
+    let total_len = polyline_length(spine);
+    if total_len < MIN_SPAN || spine.len() < 2 {
+        return None;
+    }
+    let tip = *spine.last()?;
+    let head = (arrow_head(width) * 1.15).min(total_len * 0.8);
     let wing = head * 0.48;
     let neck_dist = head * 0.72;
     let tail_half = (width * 0.16).max(0.6);
     let neck_half = (width * 0.58).max(1.5).min(wing * 0.75);
-    let base = [to[0] - ux * head, to[1] - uy * head];
-    let neck = [to[0] - ux * neck_dist, to[1] - uy * neck_dist];
-    Some([
-        [from[0] + px * tail_half, from[1] + py * tail_half],
-        [neck[0] + px * neck_half, neck[1] + py * neck_half],
-        [base[0] + px * wing, base[1] + py * wing],
-        to,
-        [base[0] - px * wing, base[1] - py * wing],
-        [neck[0] - px * neck_half, neck[1] - py * neck_half],
-        [from[0] - px * tail_half, from[1] - py * tail_half],
-    ])
+
+    let ref_pt = point_from_end(spine, head.max(MIN_SPAN));
+    let dir_len = length(ref_pt, tip);
+    if dir_len < 1e-4 {
+        return None;
+    }
+    let hux = (tip[0] - ref_pt[0]) / dir_len;
+    let huy = (tip[1] - ref_pt[1]) / dir_len;
+    let hpx = -huy;
+    let hpy = hux;
+    let base = [tip[0] - hux * head, tip[1] - huy * head];
+
+    let body = trim_polyline(spine, 0.0, neck_dist);
+    let body_len = polyline_length(&body).max(1e-4);
+    let mut left_side = Vec::with_capacity(body.len() + 2);
+    let mut right_side = Vec::with_capacity(body.len() + 2);
+
+    if body.len() >= 2 {
+        let mut acc = 0.0_f32;
+        for i in 0..body.len() {
+            if i > 0 {
+                acc += length(body[i - 1], body[i]);
+            }
+            let t = (acc / body_len).clamp(0.0, 1.0);
+            let half = tail_half + (neck_half - tail_half) * t;
+            let (dx, dy) = if i == 0 {
+                (body[1][0] - body[0][0], body[1][1] - body[0][1])
+            } else if i + 1 == body.len() {
+                (
+                    body[i][0] - body[i - 1][0],
+                    body[i][1] - body[i - 1][1],
+                )
+            } else {
+                (
+                    body[i + 1][0] - body[i - 1][0],
+                    body[i + 1][1] - body[i - 1][1],
+                )
+            };
+            let nlen = dx.hypot(dy);
+            let (px, py) = if nlen > 1e-4 {
+                (-dy / nlen, dx / nlen)
+            } else {
+                (hpx, hpy)
+            };
+            left_side.push([body[i][0] + px * half, body[i][1] + py * half]);
+            right_side.push([body[i][0] - px * half, body[i][1] - py * half]);
+        }
+    } else {
+        let start = spine[0];
+        left_side.push([start[0] + hpx * tail_half, start[1] + hpy * tail_half]);
+        right_side.push([start[0] - hpx * tail_half, start[1] - hpy * tail_half]);
+    }
+
+    let mut poly = Vec::with_capacity(left_side.len() + right_side.len() + 3);
+    poly.extend(left_side);
+    poly.push([base[0] + hpx * wing, base[1] + hpy * wing]);
+    poly.push(tip);
+    poly.push([base[0] - hpx * wing, base[1] - hpy * wing]);
+    poly.extend(right_side.into_iter().rev());
+    Some(poly)
 }
 
 /// Splits a polyline into alternating drawn dash segments so GPUI live
@@ -4142,7 +4791,9 @@ mod tests {
                 &[Shape::Arrow {
                     from: [4.0, 20.0],
                     to: [60.0, 20.0],
+                    bends: Vec::new(),
                     arrow_style: ArrowStyle::Classic,
+                    arrow_path: ArrowPath::Curve,
                     style: Style {
                         color: 0xFFFFFF,
                         size,
@@ -4169,7 +4820,9 @@ mod tests {
         let shape = Shape::Arrow {
             from: [4.0, 20.0],
             to: [80.0, 20.0],
+            bends: Vec::new(),
             arrow_style: ArrowStyle::Classic,
+            arrow_path: ArrowPath::Curve,
             style: Style {
                 color: 0xFFFFFF,
                 size: 24.0,
@@ -4190,7 +4843,9 @@ mod tests {
                 &[Shape::Arrow {
                     from: [12.0, 24.0],
                     to: [108.0, 24.0],
+                    bends: Vec::new(),
                     arrow_style,
+                    arrow_path: ArrowPath::Curve,
                     style: Style {
                         color: 0xFFFFFF,
                         size: 4.0,
@@ -4206,7 +4861,9 @@ mod tests {
         let double = Shape::Arrow {
             from: [12.0, 40.0],
             to: [120.0, 40.0],
+            bends: Vec::new(),
             arrow_style: ArrowStyle::Double,
+            arrow_path: ArrowPath::Curve,
             style: Style {
                 color: 0xFFFFFF,
                 size: 20.0,
@@ -4225,6 +4882,100 @@ mod tests {
         assert_eq!(layer.config().arrow_style, ArrowStyle::Tapered);
         layer.undo();
         assert_eq!(layer.arrow_style(), ArrowStyle::Tapered);
+    }
+
+    #[test]
+    fn midpoint_handle_bends_snaps_straight_and_removes_on_double_click() {
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Arrow);
+        rect(&mut layer, (10.0, 50.0), (110.0, 50.0));
+        assert_eq!(layer.selected(), Some(0));
+
+        // Grab midpoint (60, 50) and drag down to (60, 90).
+        assert_eq!(layer.begin_edit(60.0, 50.0), EditStart::Handle);
+        assert!(layer.drag_edit(60.0, 90.0, [200.0, 200.0]));
+        assert!(layer.end_edit());
+        let Shape::Arrow { bends, .. } = &layer.committed()[0] else {
+            panic!("expected Arrow");
+        };
+        assert_eq!(bends, &[[60.0, 90.0]]);
+
+        // Dragging within BEND_SNAP_STRAIGHT of the chord snaps back straight.
+        assert_eq!(layer.begin_edit(60.0, 90.0), EditStart::Handle);
+        assert!(layer.drag_edit(60.0, 52.0, [200.0, 200.0]));
+        assert!(layer.end_edit());
+        let Shape::Arrow { bends, .. } = &layer.committed()[0] else {
+            panic!("expected Arrow");
+        };
+        assert!(bends.is_empty(), "near-chord bend should snap straight");
+
+        // Re-bend and double-click the bend handle to remove it.
+        assert_eq!(layer.begin_edit(60.0, 50.0), EditStart::Handle);
+        layer.drag_edit(60.0, 90.0, [200.0, 200.0]);
+        layer.end_edit();
+        assert!(layer.remove_bend_at(60.0, 90.0));
+        let Shape::Arrow { bends, .. } = &layer.committed()[0] else {
+            panic!("expected Arrow");
+        };
+        assert!(bends.is_empty());
+    }
+
+    #[test]
+    fn click_click_double_click_draws_multi_bend_arrow_and_bakes_both_paths() {
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Arrow);
+        // First click places start point and enters multi-bend mode.
+        layer.pointer_down(10.0, 20.0);
+        layer.pointer_up();
+        assert!(layer.is_drawing_multi_arrow());
+
+        // Hover updates rubber-band preview; single click places bend 1 & bend 2.
+        assert!(layer.pointer_hover(60.0, 20.0));
+        assert!(layer.click_multi_arrow(60.0, 20.0, false));
+        assert!(layer.click_multi_arrow(60.0, 80.0, false));
+        // Double-click at end point (first click placed a bend at 110,80; second commits).
+        assert!(layer.click_multi_arrow(110.0, 80.0, false));
+        assert!(layer.click_multi_arrow(110.0, 80.0, true));
+        assert!(!layer.is_drawing_multi_arrow());
+        assert_eq!(layer.committed().len(), 1);
+
+        let Shape::Arrow {
+            from, to, bends, ..
+        } = &layer.committed()[0]
+        else {
+            panic!("expected Arrow");
+        };
+        assert_eq!(*from, [10.0, 20.0]);
+        assert_eq!(*to, [110.0, 80.0]);
+        assert_eq!(bends, &[[60.0, 20.0], [60.0, 80.0]]);
+
+        // Both Curve and Polyline paths bake visible pixels across all arrow styles.
+        let bg = [0, 0, 0, 255];
+        for arrow_path in ArrowPath::ALL {
+            for arrow_style in ArrowStyle::ALL {
+                let mut image = solid(140, 110, bg);
+                bake(
+                    &mut image,
+                    &[Shape::Arrow {
+                        from: [10.0, 20.0],
+                        to: [110.0, 80.0],
+                        bends: vec![[60.0, 20.0], [60.0, 80.0]],
+                        arrow_style,
+                        arrow_path,
+                        style: Style {
+                            color: 0xFFFFFF,
+                            size: 4.0,
+                        },
+                    }],
+                    1.0,
+                );
+                let lit = image.pixels().filter(|p| p.0 != bg).count();
+                assert!(
+                    lit > 80,
+                    "curved/multi-bend arrow {arrow_style:?}/{arrow_path:?} must paint pixels"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4279,7 +5030,9 @@ mod tests {
         assert!(!outlined(Shape::Arrow {
             from: [0.0, 0.0],
             to: [40.0, 0.0],
+            bends: Vec::new(),
             arrow_style: ArrowStyle::Classic,
+            arrow_path: ArrowPath::Curve,
             style,
         }));
         assert!(!outlined(Shape::Line {
