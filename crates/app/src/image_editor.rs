@@ -915,11 +915,9 @@ impl ImageEditorView {
         if self.annotations.selected().is_some() {
             return;
         }
-        let mut defaults = self.annotations.config().clone();
+        let defaults = self.annotations.config().clone();
         AppSettings::update(cx, |config| {
-            defaults.toolbar_order = config.annotations.toolbar_order.clone();
-            defaults.toolbar_hidden = config.annotations.toolbar_hidden.clone();
-            config.annotations = defaults;
+            config.annotations.apply_style_defaults(&defaults);
         });
     }
 

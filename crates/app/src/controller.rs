@@ -946,12 +946,9 @@ impl Controller {
     }
 
     pub fn persist_scroll_annotation_defaults(&self, cx: &mut Context<Self>) {
-        if let Some(defaults) = self.scroll_annotations().map(Layer::config) {
-            let mut defaults = defaults.clone();
+        if let Some(defaults) = self.scroll_annotations().map(Layer::config).cloned() {
             AppSettings::update(cx, |config| {
-                defaults.toolbar_order = config.annotations.toolbar_order.clone();
-                defaults.toolbar_hidden = config.annotations.toolbar_hidden.clone();
-                config.annotations = defaults;
+                config.annotations.apply_style_defaults(&defaults);
             });
         }
     }
