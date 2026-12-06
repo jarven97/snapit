@@ -1827,11 +1827,9 @@ impl CaptureSession {
     /// selection never touches `config()`, so this is safe even while a shape
     /// is selected. The overlay debounces this while a control is dragged.
     pub fn persist_annotation_defaults(&self, cx: &mut Context<Self>) {
-        let mut defaults = self.annotations.config().clone();
+        let defaults = self.annotations.config().clone();
         crate::settings::AppSettings::update(cx, |config| {
-            defaults.toolbar_order = config.annotations.toolbar_order.clone();
-            defaults.toolbar_hidden = config.annotations.toolbar_hidden.clone();
-            config.annotations = defaults;
+            config.annotations.apply_style_defaults(&defaults);
         });
     }
 

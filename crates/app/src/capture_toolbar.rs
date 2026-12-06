@@ -487,3 +487,22 @@ pub fn render_annotation_style_bar(
             )
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapit_store::AnnotationTool;
+
+    #[test]
+    fn every_annotation_tool_has_unique_descriptor_and_non_empty_label() {
+        let mut slugs = std::collections::HashSet::new();
+        for key in AnnotationTool::ALL {
+            let tool = Tool::from_key(key);
+            let spec = tool_spec(tool);
+            assert_eq!(spec.tool, tool);
+            assert!(slugs.insert(spec.slug), "duplicate slug {}", spec.slug);
+            assert!(!tool_label(tool).is_empty());
+        }
+        assert_eq!(slugs.len(), AnnotationTool::ALL.len());
+    }
+}

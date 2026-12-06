@@ -567,6 +567,20 @@ impl AnnotationConfig {
         self.toolbar_order = default_toolbar_order();
         self.toolbar_hidden.clear();
     }
+
+    /// Updates remembered per-tool styles and arrow defaults while preserving
+    /// the user's toolbar order and visibility preferences.
+    pub fn apply_style_defaults(&mut self, defaults: &Self) {
+        self.rect = defaults.rect;
+        self.arrow = defaults.arrow;
+        self.arrow_style = defaults.arrow_style;
+        self.arrow_path = defaults.arrow_path;
+        self.line = defaults.line;
+        self.pen = defaults.pen;
+        self.mosaic = defaults.mosaic;
+        self.text = defaults.text;
+        self.step = defaults.step;
+    }
 }
 
 impl Default for AnnotationConfig {
@@ -2510,5 +2524,33 @@ toolbar_hidden = ["mosaic", "bad_tool", "mosaic"]
         let mut reset = decoded;
         reset.annotations.reset_toolbar();
         assert!(reset.annotations.is_toolbar_default());
+    }
+
+    #[test]
+    fn apply_style_defaults_preserves_toolbar_layout_and_handles_boundaries() {
+        let mut current = AnnotationConfig::default();
+        assert!(!current.move_tool(AnnotationTool::Rect, -1));
+        assert!(!current.move_tool(AnnotationTool::Step, 1));
+        assert!(current.move_tool(AnnotationTool::Text, -2));
+        for tool in AnnotationTool::ALL {
+            current.set_tool_visible(tool, false);
+        }
+        assert!(current.toolbar_visible_tools().is_empty());
+        assert_eq!(current.toolbar_overflow_tools().len(), AnnotationTool::ALL.len());
+
+        let expected_order = current.toolbar_order.clone();
+        let expected_hidden = current.toolbar_hidden.clone();
+
+        let mut updated_styles = AnnotationConfig::default();
+        updated_styles.arrow_style = ArrowStyle::Double;
+        updated_styles.arrow_path = ArrowPath::Polyline;
+        updated_styles.rect.size = 10;
+
+        current.apply_style_defaults(&updated_styles);
+        assert_eq!(current.arrow_style, ArrowStyle::Double);
+        assert_eq!(current.arrow_path, ArrowPath::Polyline);
+        assert_eq!(current.rect.size, 10);
+        assert_eq!(current.toolbar_order, expected_order);
+        assert_eq!(current.toolbar_hidden, expected_hidden);
     }
 }
