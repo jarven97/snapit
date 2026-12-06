@@ -1597,9 +1597,11 @@ impl OverlayView {
                                 let select_overlay = overlay.clone();
                                 let undo_overlay = overlay.clone();
                                 let clear_overlay = overlay.clone();
+                                let annotation_config = &AppSettings::get(cx).annotations;
                                 let this = capture_toolbar::append_annotation_tools(
                                     this,
                                     "sel",
+                                    annotation_config,
                                     Some(current),
                                     can_undo,
                                     false,
@@ -2473,6 +2475,7 @@ impl OverlayView {
         let bar_card = crate::scroll_bar::render_scroll_bar_card(
             controller.clone(),
             &snap,
+            &AppSettings::get(cx).annotations,
             Some(current),
             preview_visible,
             can_act,
