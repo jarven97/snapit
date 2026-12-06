@@ -1775,6 +1775,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_arrow_style(
+        &mut self,
+        arrow_style: annotate::ArrowStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_arrow_style(arrow_style);
+        cx.notify();
+    }
+
     /// Only the remembered defaults are durable. A picked shape's style lives
     /// with this capture and is baked into the exported image: restyling a
     /// selection never touches `config()`, so this is safe even while a shape

@@ -14,10 +14,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, ClickEvent, Div, ElementId, Entity, Hsla, ParentElement as _, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px, rgb,
+    Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, Tool};
+use crate::annotate::{self, ArrowStyle, Tool};
 
 struct ToolDescriptor {
     tool: Tool,
@@ -266,15 +266,34 @@ pub fn append_export_actions(
 }
 
 /// Compact inline style strip matching the live scroll-annotation bar:
-/// ColorPicker + 88 px Slider + value label + optional Delete button.
+/// ColorPicker + 88 px Slider + value label + optional tool controls + Delete.
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 
+pub struct ArrowStyleControls {
+    pub current: ArrowStyle,
+    pub on_select: ArrowStyleHandler,
+}
+
+fn arrow_style_label(style: ArrowStyle) -> String {
+    let key = match style {
+        ArrowStyle::Classic => "overlay.arrow.style.classic",
+        ArrowStyle::Tapered => "overlay.arrow.style.tapered",
+        ArrowStyle::Open => "overlay.arrow.style.open",
+        ArrowStyle::Dashed => "overlay.arrow.style.dashed",
+        ArrowStyle::Double => "overlay.arrow.style.double",
+    };
+    t!(key).to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_annotation_style_bar(
     id_prefix: &'static str,
     active_tool: Tool,
     size_value: f32,
     color_picker: &Entity<ColorPickerState>,
     size_slider: &Entity<SliderState>,
+    arrow_controls: Option<ArrowStyleControls>,
     on_delete: Option<DeleteHandler>,
     theme: &Theme,
 ) -> Div {
@@ -289,6 +308,10 @@ pub fn render_annotation_style_bar(
         );
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
+    let arrow_controls = (active_tool == Tool::Arrow)
+        .then_some(arrow_controls)
+        .flatten();
+    let icon_color = theme.popover_foreground.to_rgb();
 
     h_flex()
         .h_full()
@@ -305,6 +328,37 @@ pub fn render_annotation_style_bar(
                 .text_color(theme.muted_foreground)
                 .child(value_label),
         )
+        .when_some(arrow_controls, |this, controls| {
+            let on_select = Rc::new(controls.on_select);
+            let mut group = h_flex().items_center().gap_0p5();
+            for style in ArrowStyle::ALL {
+                let on_select = on_select.clone();
+                let label = arrow_style_label(style);
+                let selected = controls.current == style;
+                let preview = canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        annotate::paint_arrow_style_preview(window, bounds, style, icon_color);
+                    },
+                )
+                .w(px(16.))
+                .h(px(14.));
+                group = group.child(
+                    Button::new(SharedString::from(format!(
+                        "{id_prefix}-arrow-{}",
+                        style.as_str()
+                    )))
+                    .small()
+                    .ghost()
+                    .selected(selected)
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .child(preview)
+                    .on_click(move |event, window, cx| on_select(style, event, window, cx)),
+                );
+            }
+            this.child(toolbar_divider(theme)).child(group)
+        })
         .when_some(on_delete, |this, on_delete| {
             this.child(
                 Button::new(SharedString::from(format!("{id_prefix}-delete")))

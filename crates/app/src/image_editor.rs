@@ -2358,8 +2358,10 @@ impl Render for ImageEditorView {
                         |this| {
                             let active = self.annotations.active_tool();
                             let style = self.annotations.style();
+                            let arrow_style = self.annotations.arrow_style();
                             let picked = self.annotations.selected().is_some();
                             let delete_view = style_delete_view.clone();
+                            let arrow_view = style_delete_view.clone();
                             let on_delete = picked.then(|| -> capture_toolbar::DeleteHandler {
                                 Box::new(move |_, _, cx| {
                                     delete_view.update(cx, |this, cx| {
@@ -2395,6 +2397,16 @@ impl Render for ImageEditorView {
                                                 style.size,
                                                 &self.color_picker,
                                                 &self.size_sliders[active.style_index()],
+                                                Some(capture_toolbar::ArrowStyleControls {
+                                                    current: arrow_style,
+                                                    on_select: Box::new(move |style, _, _, cx| {
+                                                        arrow_view.update(cx, |this, cx| {
+                                                            this.annotations.set_arrow_style(style);
+                                                            this.persist_defaults(cx);
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                                }),
                                                 on_delete,
                                                 &theme,
                                             )),

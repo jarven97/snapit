@@ -257,6 +257,56 @@ impl Default for AnnotationStyle {
     }
 }
 
+/// Visual style for arrow annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowStyle {
+    /// Uniform shaft with a solid triangular head.
+    #[default]
+    Classic,
+    /// Single filled polygon tapering from a thin tail to a wide head.
+    Tapered,
+    /// Uniform shaft with an open V-shaped chevron head.
+    Open,
+    /// Dashed shaft with a solid triangular head.
+    Dashed,
+    /// Uniform shaft with solid triangular heads on both ends.
+    Double,
+}
+
+impl ArrowStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::Tapered,
+        Self::Open,
+        Self::Dashed,
+        Self::Double,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Tapered => "tapered",
+            Self::Open => "open",
+            Self::Dashed => "dashed",
+            Self::Double => "double",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == value.trim().to_ascii_lowercase())
+    }
+}
+
+fn deserialize_arrow_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ArrowStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(ArrowStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -340,6 +390,8 @@ pub struct AnnotationConfig {
     pub rect: AnnotationStyle,
     #[serde(default = "default_arrow")]
     pub arrow: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_arrow_style")]
+    pub arrow_style: ArrowStyle,
     #[serde(default = "default_line")]
     pub line: AnnotationStyle,
     #[serde(default = "default_pen")]
@@ -400,6 +452,7 @@ impl Default for AnnotationConfig {
         Self {
             rect: style(AnnotationTool::Rect),
             arrow: style(AnnotationTool::Arrow),
+            arrow_style: ArrowStyle::default(),
             line: style(AnnotationTool::Line),
             pen: style(AnnotationTool::Pen),
             mosaic: style(AnnotationTool::Mosaic),
@@ -1406,10 +1459,24 @@ mod tests {
         let config =
             Config::from_toml("[annotations.arrow]\ncolor = \"#00FF00\"\nsize = 8\n").unwrap();
         assert_eq!(config.annotations.arrow.color, 0x00FF00);
+        assert_eq!(config.annotations.arrow_style, ArrowStyle::Classic);
         assert_eq!(
             config.annotations.line,
             AnnotationTool::Line.default_style()
         );
+    }
+
+    #[test]
+    fn arrow_style_round_trips_and_falls_back_on_unknown() {
+        for style in ArrowStyle::ALL {
+            let mut config = Config::default();
+            config.annotations.arrow_style = style;
+            let written = config.to_toml().unwrap();
+            let reopened = Config::from_toml(&written).unwrap();
+            assert_eq!(reopened.annotations.arrow_style, style);
+        }
+        let unknown = Config::from_toml("[annotations]\narrow_style = \"zigzag\"\n").unwrap();
+        assert_eq!(unknown.annotations.arrow_style, ArrowStyle::Classic);
     }
 
     #[test]

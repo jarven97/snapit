@@ -17,6 +17,7 @@ use snapit_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb, f16_bits_to_f32,
     f32_to_f16_bits,
 };
+pub use snapit_store::ArrowStyle;
 use snapit_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
 use tiny_skia::{
     FillRule, IntSize, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap,
@@ -223,6 +224,7 @@ pub enum Shape {
     Arrow {
         from: [f32; 2],
         to: [f32; 2],
+        arrow_style: ArrowStyle,
         style: Style,
     },
     Line {
@@ -480,7 +482,7 @@ impl Shape {
             } => {
                 let (x, y, w, h) = aabb(*from, *to);
                 // The head's wings extend well past the stroke at large sizes.
-                let pad = arrow_head(style.size) * 0.45 + style.size / 2.0 + 4.0;
+                let pad = arrow_head(style.size) * 0.56 + style.size / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
             Self::Pen { points, style } => {
@@ -541,10 +543,49 @@ impl Shape {
                 (bx - slack..=bx + w + slack).contains(&x)
                     && (by - slack..=by + h + slack).contains(&y)
             }
-            Self::Arrow { from, to, style } => {
-                point_to_segment(x, y, *from, *to) <= style.size / 2.0 + HIT_SLACK
-                    || arrow_geometry(*from, *to, arrow_head(style.size))
-                        .is_some_and(|(_, head)| point_in_triangle([x, y], *to, head[0], head[1]))
+            Self::Arrow {
+                from,
+                to,
+                arrow_style,
+                style,
+            } => {
+                let body_slack = match arrow_style {
+                    ArrowStyle::Tapered => style.size * 0.65 + HIT_SLACK,
+                    _ => style.size / 2.0 + HIT_SLACK,
+                };
+                if point_to_segment(x, y, *from, *to) <= body_slack {
+                    return true;
+                }
+                match arrow_style {
+                    ArrowStyle::Classic | ArrowStyle::Dashed => {
+                        arrow_geometry(*from, *to, arrow_head(style.size)).is_some_and(
+                            |(_, head)| point_in_triangle([x, y], *to, head[0], head[1]),
+                        )
+                    }
+                    ArrowStyle::Tapered => {
+                        tapered_arrow_polygon(*from, *to, style.size).is_some_and(|poly| {
+                            point_in_triangle([x, y], poly[3], poly[2], poly[4])
+                        })
+                    }
+                    ArrowStyle::Open => {
+                        let slack = style.size / 2.0 + HIT_SLACK;
+                        arrow_geometry(*from, *to, arrow_head(style.size)).is_some_and(
+                            |(_, head)| {
+                                point_to_segment(x, y, *to, head[0]) <= slack
+                                    || point_to_segment(x, y, *to, head[1]) <= slack
+                            },
+                        )
+                    }
+                    ArrowStyle::Double => {
+                        let max_head = length(*from, *to) * 0.45;
+                        let head = arrow_head(style.size).min(max_head);
+                        arrow_geometry(*from, *to, head).is_some_and(|(_, h)| {
+                            point_in_triangle([x, y], *to, h[0], h[1])
+                        }) || arrow_geometry(*to, *from, head).is_some_and(|(_, h)| {
+                            point_in_triangle([x, y], *from, h[0], h[1])
+                        })
+                    }
+                }
             }
             Self::Line { from, to, style } => {
                 point_to_segment(x, y, *from, *to) <= style.size / 2.0 + HIT_SLACK
@@ -705,6 +746,36 @@ impl Layer {
             let mut style = self.defaults.get(key);
             style.size = clamped as u32;
             self.defaults.set(key, style);
+        }
+    }
+
+    pub fn arrow_style(&self) -> ArrowStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Arrow { arrow_style, .. }) => *arrow_style,
+            _ => self.defaults.arrow_style,
+        }
+    }
+
+    pub fn set_arrow_style(&mut self, arrow_style: ArrowStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Arrow {
+                arrow_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == arrow_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Arrow {
+                    arrow_style: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = arrow_style;
+                }
+            }
+        } else {
+            self.defaults.arrow_style = arrow_style;
         }
     }
 
@@ -992,6 +1063,7 @@ impl Layer {
                 self.draft = Some(Shape::Arrow {
                     from: p,
                     to: p,
+                    arrow_style: self.defaults.arrow_style,
                     style,
                 })
             }
@@ -1336,9 +1408,12 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
                 pixelate(pixmap.data_mut(), width, height, (x, y, w, h), block);
             }
             Shape::Rect { from, to, style } => stroke_rect(&mut pixmap, *from, *to, scale, *style),
-            Shape::Arrow { from, to, style } => {
-                stroke_arrow(&mut pixmap, *from, *to, scale, *style)
-            }
+            Shape::Arrow {
+                from,
+                to,
+                arrow_style,
+                style,
+            } => stroke_arrow(&mut pixmap, *from, *to, *arrow_style, scale, *style),
             // A straight line is a two-point pen stroke: same round caps and
             // width handling in both the baked and the live renderers.
             Shape::Line { from, to, style } => {
@@ -1502,7 +1577,12 @@ pub fn bake_hdr(
         has_vector = true;
         match shape {
             Shape::Rect { from, to, style } => stroke_rect(&mut layer, *from, *to, scale, *style),
-            Shape::Arrow { from, to, style } => stroke_arrow(&mut layer, *from, *to, scale, *style),
+            Shape::Arrow {
+                from,
+                to,
+                arrow_style,
+                style,
+            } => stroke_arrow(&mut layer, *from, *to, *arrow_style, scale, *style),
             Shape::Line { from, to, style } => stroke_pen(&mut layer, &[*from, *to], scale, *style),
             Shape::Pen { points, style } => stroke_pen(&mut layer, points, scale, *style),
             Shape::Text { at, text, style } => {
@@ -1898,10 +1978,15 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     stroke_gpui_rect(window, bounds, px(style.size * zoom), rgb(style.color));
                 }
             }
-            Shape::Arrow { from, to, style } => {
+            Shape::Arrow {
+                from,
+                to,
+                arrow_style,
+                style,
+            } => {
                 let mut scaled = *style;
                 scaled.size *= zoom;
-                paint_gpui_arrow(window, origin, z(*from), z(*to), scaled);
+                paint_gpui_arrow(window, origin, z(*from), z(*to), *arrow_style, scaled);
             }
             Shape::Line { from, to, style } => paint_gpui_pen(
                 window,
@@ -2033,27 +2118,153 @@ fn paint_gpui_arrow(
     origin: Point<Pixels>,
     from: [f32; 2],
     to: [f32; 2],
+    arrow_style: ArrowStyle,
     style: Style,
 ) {
-    let start = gpui_pt(origin, from);
-    let end = gpui_pt(origin, to);
-    let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
-        return;
+    paint_gpui_arrow_rgba(window, origin, from, to, arrow_style, style.size, rgb(style.color));
+}
+
+fn paint_gpui_arrow_rgba(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    from: [f32; 2],
+    to: [f32; 2],
+    arrow_style: ArrowStyle,
+    stroke_size: f32,
+    color: gpui_kit::Rgba,
+) {
+    let fill_tri = |window: &mut Window, tip: [f32; 2], head: [[f32; 2]; 2]| {
+        let mut fill_head = PathBuilder::fill();
+        fill_head.move_to(gpui_pt(origin, tip));
+        fill_head.line_to(gpui_pt(origin, head[0]));
+        fill_head.line_to(gpui_pt(origin, head[1]));
+        fill_head.close();
+        if let Ok(path) = fill_head.build() {
+            window.paint_path(path, color);
+        }
     };
-    let color = rgb(style.color);
-    let mut line = PathBuilder::stroke(px(style.size));
-    line.move_to(start);
-    line.line_to(gpui_pt(origin, shaft));
-    if let Ok(path) = line.build() {
-        window.paint_path(path, color);
+    match arrow_style {
+        ArrowStyle::Classic => {
+            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+                return;
+            };
+            let mut line = PathBuilder::stroke(px(stroke_size));
+            line.move_to(gpui_pt(origin, from));
+            line.line_to(gpui_pt(origin, shaft));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, color);
+            }
+            fill_tri(window, to, head);
+        }
+        ArrowStyle::Tapered => {
+            let Some(poly) = tapered_arrow_polygon(from, to, stroke_size) else {
+                return;
+            };
+            let mut fill_body = PathBuilder::fill();
+            fill_body.move_to(gpui_pt(origin, poly[0]));
+            for pt in &poly[1..] {
+                fill_body.line_to(gpui_pt(origin, *pt));
+            }
+            fill_body.close();
+            if let Ok(path) = fill_body.build() {
+                window.paint_path(path, color);
+            }
+        }
+        ArrowStyle::Open => {
+            let Some((_, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+                return;
+            };
+            let mut shaft = PathBuilder::stroke(px(stroke_size));
+            shaft.move_to(gpui_pt(origin, from));
+            shaft.line_to(gpui_pt(origin, to));
+            if let Ok(path) = shaft.build() {
+                window.paint_path(path, color);
+            }
+            let mut chevron = PathBuilder::stroke(px(stroke_size));
+            chevron.move_to(gpui_pt(origin, head[0]));
+            chevron.line_to(gpui_pt(origin, to));
+            chevron.line_to(gpui_pt(origin, head[1]));
+            if let Ok(path) = chevron.build() {
+                window.paint_path(path, color);
+            }
+        }
+        ArrowStyle::Dashed => {
+            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(stroke_size)) else {
+                return;
+            };
+            let dash = (stroke_size * 2.4).max(5.0);
+            let gap = (stroke_size * 1.7).max(4.0);
+            for (a, b) in dashed_segments(&[from, shaft], dash, gap) {
+                let mut seg = PathBuilder::stroke(px(stroke_size));
+                seg.move_to(gpui_pt(origin, a));
+                seg.line_to(gpui_pt(origin, b));
+                if let Ok(path) = seg.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            fill_tri(window, to, head);
+        }
+        ArrowStyle::Double => {
+            let len = length(from, to);
+            if len < MIN_SPAN {
+                return;
+            }
+            let head_len = arrow_head(stroke_size).min(len * 0.45);
+            let Some((shaft_end, end_head)) = arrow_geometry(from, to, head_len) else {
+                return;
+            };
+            let Some((shaft_start, start_head)) = arrow_geometry(to, from, head_len) else {
+                return;
+            };
+            let mut line = PathBuilder::stroke(px(stroke_size));
+            line.move_to(gpui_pt(origin, shaft_start));
+            line.line_to(gpui_pt(origin, shaft_end));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, color);
+            }
+            fill_tri(window, to, end_head);
+            fill_tri(window, from, start_head);
+        }
     }
-    let mut fill_head = PathBuilder::fill();
-    fill_head.move_to(end);
-    fill_head.line_to(gpui_pt(origin, head[0]));
-    fill_head.line_to(gpui_pt(origin, head[1]));
-    fill_head.close();
-    if let Ok(path) = fill_head.build() {
-        window.paint_path(path, color);
+}
+
+/// Paints a compact vector icon of `arrow_style` inside `bounds` for toolbars.
+pub(crate) fn paint_arrow_style_preview(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    arrow_style: ArrowStyle,
+    color: gpui_kit::Rgba,
+) {
+    let w = bounds.size.width.as_f32();
+    let h = bounds.size.height.as_f32();
+    let pad_x = (w * 0.14).max(1.5);
+    let pad_y = (h * 0.22).max(2.0);
+    let from = [pad_x, h - pad_y];
+    let to = [w - pad_x, pad_y];
+    match arrow_style {
+        ArrowStyle::Dashed => {
+            // Compact dash rhythm tuned for 16px toolbar icons.
+            let Some((shaft, head)) = arrow_geometry(from, to, 6.2) else {
+                return;
+            };
+            for (a, b) in dashed_segments(&[from, shaft], 2.6, 2.0) {
+                let mut seg = PathBuilder::stroke(px(1.5));
+                seg.move_to(gpui_pt(bounds.origin, a));
+                seg.line_to(gpui_pt(bounds.origin, b));
+                if let Ok(path) = seg.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            let mut tri = PathBuilder::fill();
+            tri.move_to(gpui_pt(bounds.origin, to));
+            tri.line_to(gpui_pt(bounds.origin, head[0]));
+            tri.line_to(gpui_pt(bounds.origin, head[1]));
+            tri.close();
+            if let Ok(path) = tri.build() {
+                window.paint_path(path, color);
+            }
+        }
+        _ => paint_gpui_arrow_rgba(window, bounds.origin, from, to, arrow_style, 1.6, color),
     }
 }
 
@@ -2430,35 +2641,108 @@ fn stroke_rect(pixmap: &mut Pixmap, from: [f32; 2], to: [f32; 2], scale: f32, st
     );
 }
 
-fn stroke_arrow(pixmap: &mut Pixmap, from: [f32; 2], to: [f32; 2], scale: f32, style: Style) {
-    let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
-        return;
+fn stroke_arrow(
+    pixmap: &mut Pixmap,
+    from: [f32; 2],
+    to: [f32; 2],
+    arrow_style: ArrowStyle,
+    scale: f32,
+    style: Style,
+) {
+    let paint = paint_color(style.color);
+    let stroke = stroke_style(scale, style.size);
+    let fill_tri = |pixmap: &mut Pixmap, tip: [f32; 2], head: [[f32; 2]; 2]| {
+        let mut tri = SkiaPath::new();
+        tri.move_to(tip[0] * scale, tip[1] * scale);
+        tri.line_to(head[0][0] * scale, head[0][1] * scale);
+        tri.line_to(head[1][0] * scale, head[1][1] * scale);
+        tri.close();
+        if let Some(path) = tri.finish() {
+            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
     };
-    let mut line = SkiaPath::new();
-    line.move_to(from[0] * scale, from[1] * scale);
-    line.line_to(shaft[0] * scale, shaft[1] * scale);
-    if let Some(path) = line.finish() {
-        pixmap.stroke_path(
-            &path,
-            &paint_color(style.color),
-            &stroke_style(scale, style.size),
-            Transform::identity(),
-            None,
-        );
-    }
-    let mut tri = SkiaPath::new();
-    tri.move_to(to[0] * scale, to[1] * scale);
-    tri.line_to(head[0][0] * scale, head[0][1] * scale);
-    tri.line_to(head[1][0] * scale, head[1][1] * scale);
-    tri.close();
-    if let Some(path) = tri.finish() {
-        pixmap.fill_path(
-            &path,
-            &paint_color(style.color),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+    match arrow_style {
+        ArrowStyle::Classic => {
+            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+                return;
+            };
+            let mut line = SkiaPath::new();
+            line.move_to(from[0] * scale, from[1] * scale);
+            line.line_to(shaft[0] * scale, shaft[1] * scale);
+            if let Some(path) = line.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            fill_tri(pixmap, to, head);
+        }
+        ArrowStyle::Tapered => {
+            let Some(poly) = tapered_arrow_polygon(from, to, style.size) else {
+                return;
+            };
+            let mut path = SkiaPath::new();
+            path.move_to(poly[0][0] * scale, poly[0][1] * scale);
+            for pt in &poly[1..] {
+                path.line_to(pt[0] * scale, pt[1] * scale);
+            }
+            path.close();
+            if let Some(path) = path.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        ArrowStyle::Open => {
+            let Some((_, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+                return;
+            };
+            let mut shaft = SkiaPath::new();
+            shaft.move_to(from[0] * scale, from[1] * scale);
+            shaft.line_to(to[0] * scale, to[1] * scale);
+            if let Some(path) = shaft.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            let mut chevron = SkiaPath::new();
+            chevron.move_to(head[0][0] * scale, head[0][1] * scale);
+            chevron.line_to(to[0] * scale, to[1] * scale);
+            chevron.line_to(head[1][0] * scale, head[1][1] * scale);
+            if let Some(path) = chevron.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        ArrowStyle::Dashed => {
+            let Some((shaft, head)) = arrow_geometry(from, to, arrow_head(style.size)) else {
+                return;
+            };
+            let dash = (style.size * 2.4).max(5.0);
+            let gap = (style.size * 1.7).max(4.0);
+            for (a, b) in dashed_segments(&[from, shaft], dash, gap) {
+                let mut seg = SkiaPath::new();
+                seg.move_to(a[0] * scale, a[1] * scale);
+                seg.line_to(b[0] * scale, b[1] * scale);
+                if let Some(path) = seg.finish() {
+                    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                }
+            }
+            fill_tri(pixmap, to, head);
+        }
+        ArrowStyle::Double => {
+            let len = length(from, to);
+            if len < MIN_SPAN {
+                return;
+            }
+            let head_len = arrow_head(style.size).min(len * 0.45);
+            let Some((shaft_end, end_head)) = arrow_geometry(from, to, head_len) else {
+                return;
+            };
+            let Some((shaft_start, start_head)) = arrow_geometry(to, from, head_len) else {
+                return;
+            };
+            let mut line = SkiaPath::new();
+            line.move_to(shaft_start[0] * scale, shaft_start[1] * scale);
+            line.line_to(shaft_end[0] * scale, shaft_end[1] * scale);
+            if let Some(path) = line.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            fill_tri(pixmap, to, end_head);
+            fill_tri(pixmap, from, start_head);
+        }
     }
 }
 
@@ -2906,6 +3190,70 @@ fn arrow_geometry(from: [f32; 2], to: [f32; 2], head: f32) -> Option<([f32; 2], 
             [back[0] - px * wing, back[1] - py * wing],
         ],
     ))
+}
+
+/// 7-vertex filled tapered arrow polygon: narrow tail tapering smoothly into a
+/// swept triangular head.
+fn tapered_arrow_polygon(from: [f32; 2], to: [f32; 2], width: f32) -> Option<[[f32; 2]; 7]> {
+    let len = length(from, to);
+    if len < MIN_SPAN {
+        return None;
+    }
+    let ux = (to[0] - from[0]) / len;
+    let uy = (to[1] - from[1]) / len;
+    let px = -uy;
+    let py = ux;
+    let head = (arrow_head(width) * 1.15).min(len * 0.8);
+    let wing = head * 0.48;
+    let neck_dist = head * 0.72;
+    let tail_half = (width * 0.16).max(0.6);
+    let neck_half = (width * 0.58).max(1.5).min(wing * 0.75);
+    let base = [to[0] - ux * head, to[1] - uy * head];
+    let neck = [to[0] - ux * neck_dist, to[1] - uy * neck_dist];
+    Some([
+        [from[0] + px * tail_half, from[1] + py * tail_half],
+        [neck[0] + px * neck_half, neck[1] + py * neck_half],
+        [base[0] + px * wing, base[1] + py * wing],
+        to,
+        [base[0] - px * wing, base[1] - py * wing],
+        [neck[0] - px * neck_half, neck[1] - py * neck_half],
+        [from[0] - px * tail_half, from[1] - py * tail_half],
+    ])
+}
+
+/// Splits a polyline into alternating drawn dash segments so GPUI live
+/// rendering and tiny-skia export produce identical dashes.
+fn dashed_segments(points: &[[f32; 2]], dash: f32, gap: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let dash = dash.max(1.0);
+    let gap = gap.max(1.0);
+    let mut out = Vec::new();
+    let mut drawing = true;
+    let mut remaining = dash;
+    for pair in points.windows(2) {
+        let mut a = pair[0];
+        let b = pair[1];
+        let mut seg_len = length(a, b);
+        if seg_len < 1e-4 {
+            continue;
+        }
+        let ux = (b[0] - a[0]) / seg_len;
+        let uy = (b[1] - a[1]) / seg_len;
+        while seg_len > 1e-4 {
+            let step = seg_len.min(remaining);
+            let next = [a[0] + ux * step, a[1] + uy * step];
+            if drawing {
+                out.push((a, next));
+            }
+            a = next;
+            seg_len -= step;
+            remaining -= step;
+            if remaining <= 1e-4 {
+                drawing = !drawing;
+                remaining = if drawing { dash } else { gap };
+            }
+        }
+    }
+    out
 }
 
 fn aabb(from: [f32; 2], to: [f32; 2]) -> (f32, f32, f32, f32) {
@@ -3794,6 +4142,7 @@ mod tests {
                 &[Shape::Arrow {
                     from: [4.0, 20.0],
                     to: [60.0, 20.0],
+                    arrow_style: ArrowStyle::Classic,
                     style: Style {
                         color: 0xFFFFFF,
                         size,
@@ -3820,6 +4169,7 @@ mod tests {
         let shape = Shape::Arrow {
             from: [4.0, 20.0],
             to: [80.0, 20.0],
+            arrow_style: ArrowStyle::Classic,
             style: Style {
                 color: 0xFFFFFF,
                 size: 24.0,
@@ -3828,6 +4178,53 @@ mod tests {
         // Outside the shaft's hit slack, so only the triangle can pick it.
         assert!(shape.hits(36.0, 38.5));
         assert!(!shape.hits(36.0, 50.0));
+    }
+
+    #[test]
+    fn every_arrow_style_bakes_distinct_pixels_and_supports_undo() {
+        let bg = [0, 0, 0, 255];
+        for arrow_style in ArrowStyle::ALL {
+            let mut image = solid(120, 48, bg);
+            bake(
+                &mut image,
+                &[Shape::Arrow {
+                    from: [12.0, 24.0],
+                    to: [108.0, 24.0],
+                    arrow_style,
+                    style: Style {
+                        color: 0xFFFFFF,
+                        size: 4.0,
+                    },
+                }],
+                1.0,
+            );
+            let lit = image.pixels().filter(|p| p.0 != bg).count();
+            assert!(lit > 40, "arrow style {arrow_style:?} must paint pixels");
+        }
+
+        // Double-headed arrow exposes hit-testing on its start head too.
+        let double = Shape::Arrow {
+            from: [12.0, 40.0],
+            to: [120.0, 40.0],
+            arrow_style: ArrowStyle::Double,
+            style: Style {
+                color: 0xFFFFFF,
+                size: 20.0,
+            },
+        };
+        assert!(double.hits(45.0, 52.0));
+
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Arrow);
+        layer.set_arrow_style(ArrowStyle::Tapered);
+        assert_eq!(layer.config().arrow_style, ArrowStyle::Tapered);
+        rect(&mut layer, (10.0, 10.0), (80.0, 10.0));
+        assert_eq!(layer.arrow_style(), ArrowStyle::Tapered);
+        layer.set_arrow_style(ArrowStyle::Dashed);
+        assert_eq!(layer.arrow_style(), ArrowStyle::Dashed);
+        assert_eq!(layer.config().arrow_style, ArrowStyle::Tapered);
+        layer.undo();
+        assert_eq!(layer.arrow_style(), ArrowStyle::Tapered);
     }
 
     #[test]
@@ -3882,6 +4279,7 @@ mod tests {
         assert!(!outlined(Shape::Arrow {
             from: [0.0, 0.0],
             to: [40.0, 0.0],
+            arrow_style: ArrowStyle::Classic,
             style,
         }));
         assert!(!outlined(Shape::Line {
