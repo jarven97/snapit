@@ -427,7 +427,7 @@ impl HistoryView {
 /// the default GIF viewer, the default video player and so on.
 fn open_with_system(path: &Path) {
     #[cfg(target_os = "macos")]
-    if let Err(err) = std::process::Command::new("open").arg(path).spawn() {
+    if let Err(err) = std::process::Command::new("open").arg("--").arg(path).spawn() {
         log::error!("cannot open {}: {err}", path.display());
     }
 

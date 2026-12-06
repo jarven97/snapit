@@ -1107,6 +1107,16 @@ impl OverlayView {
         cx: &mut Context<Self>,
     ) {
         if self.scroll_annotation.is_some() {
+            if let Some(controller) = self.scroll_controller()
+                && controller
+                    .read(cx)
+                    .scroll_annotations()
+                    .is_some_and(Layer::is_drawing_multi_arrow)
+            {
+                controller.update(cx, |controller, cx| {
+                    controller.cancel_scroll_annotation_draft(cx)
+                });
+            }
             cx.stop_propagation();
             return;
         }
@@ -1125,6 +1135,11 @@ impl OverlayView {
         }
         self.hover_handle = None;
         self.style_open = false;
+        if self.session.read(cx).annotations().is_drawing_multi_arrow() {
+            self.session
+                .update(cx, |session, cx| session.cancel_annotation_draft(cx));
+            return;
+        }
         if self.session.read(cx).selection().is_some() {
             self.session
                 .update(cx, |session, cx| session.clear_selection(cx));

@@ -88,7 +88,8 @@ impl PagedRows {
         ensure!(bytes <= 64 * 1024 * 1024, "paged row read exceeds 64 MiB");
         let mut output = vec![0u8; bytes];
         self.copy_to(start, rows, &mut output)?;
-        Ok(image::RgbaImage::from_raw(self.width, rows, output).unwrap())
+        image::RgbaImage::from_raw(self.width, rows, output)
+            .context("paged row buffer size mismatch")
     }
 
     pub fn write_row(&mut self, y: i32, pixels: &[u8]) -> Result<()> {
@@ -129,7 +130,8 @@ impl PagedRows {
                 SegmentData::Disk(image) => Some(image.clone()),
             };
             if let Some(image) = disk {
-                let source = image::RgbaImage::from_raw(self.width, take, chunk.to_vec()).unwrap();
+                let source = image::RgbaImage::from_raw(self.width, take, chunk.to_vec())
+                    .context("paged overwrite chunk size mismatch")?;
                 image
                     .write_rows_at(local, &source)
                     .context("failed to overwrite stitched rows")?;
@@ -519,8 +521,8 @@ impl PagedRows {
             .cache
             .iter()
             .position(|entry| entry.segment == segment_id && entry.start == chunk_start)
+            && let Some(entry) = self.cache.remove(index)
         {
-            let entry = self.cache.remove(index).unwrap();
             self.cache.push_back(entry.clone());
             return Ok(entry);
         }
@@ -537,8 +539,16 @@ impl PagedRows {
         };
         self.cache.push_back(entry.clone());
         while self.cache_bytes + self.memory_bytes > CACHE_BYTES && self.cache.len() > 1 {
-            let old = self.cache.pop_front().unwrap();
-            self.cache_bytes -= old.bytes.len();
+            let Some(old) = self.cache.pop_front() else {
+                break;
+            };
+            self.cache_bytes = self.cache_bytes.saturating_sub(old.bytes.len());
+            log::debug!(
+                "paged_rows: evicted cached chunk (segment={}, start={}, bytes={})",
+                old.segment,
+                old.start,
+                old.bytes.len()
+            );
         }
         Ok(entry)
     }
