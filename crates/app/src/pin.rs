@@ -726,7 +726,6 @@ impl PinView {
 impl Render for PinView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let border = theme.border;
         let background = theme.background;
         let render_range = self.render_tile_range(window);
         self.request_tile_range(render_range.clone(), cx);
@@ -907,7 +906,6 @@ impl Render for PinView {
                         .child(error.clone()),
                 )
             })
-            .child(div().absolute().inset_0().border_1().border_color(border))
             // Windows has no programmatic window drag; give it a caption strip.
             .when(cfg!(target_os = "windows"), |this| {
                 this.child(
