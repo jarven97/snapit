@@ -1670,7 +1670,7 @@ impl Controller {
             (SessionCommand::Copy, Some(captured)) => self.remember_and_copy(captured, cx),
             (SessionCommand::Save, Some(captured)) => {
                 self.remember(&captured, cx);
-                self.save_image(captured, cx)
+                self.save_image_after_close(captured, cx)
             }
             (SessionCommand::Pin, Some(captured)) => {
                 self.remember(&captured, cx);
@@ -2030,18 +2030,54 @@ impl Controller {
     }
 
     pub(crate) fn save_image(&mut self, captured: Captured, cx: &mut Context<Self>) {
+        self.save_image_inner(captured, false, cx);
+    }
+
+    /// Save after closing transient capture windows (selection overlays or
+    /// scroll bars). On Windows, `remove_window()` sets `dialog_owner.closed`
+    /// immediately while `DestroyWindow` runs asynchronously on the foreground
+    /// executor; calling `prompt_for_new_path` synchronously would still see
+    /// the closing window via `GetActiveWindow()` and abort/cancel the dialog.
+    fn save_image_after_close(&mut self, captured: Captured, cx: &mut Context<Self>) {
+        self.save_image_inner(captured, cfg!(not(target_os = "macos")), cx);
+    }
+
+    fn save_image_inner(
+        &mut self,
+        captured: Captured,
+        wait_for_window_close: bool,
+        cx: &mut Context<Self>,
+    ) {
         let busy = self.begin_busy(Busy::Encoding);
         let Captured { composition, .. } = captured;
         let capture = &AppSettings::get(cx).capture;
         let (format, quality) = (capture.image_format, capture.jpeg_quality);
         let name = format!("SnapIt {}.{}", timestamp(), format.extension());
-        #[cfg(target_os = "macos")]
-        crate::overlay::activate_app_single_window();
-        #[cfg(not(target_os = "macos"))]
-        cx.activate(true);
-        let path = cx.prompt_for_new_path(&save_dir(cx), Some(&name));
+        let dir = save_dir(cx);
+        let immediate_prompt = (!wait_for_window_close).then(|| {
+            #[cfg(target_os = "macos")]
+            crate::overlay::activate_app_single_window();
+            #[cfg(not(target_os = "macos"))]
+            cx.activate(true);
+            cx.prompt_for_new_path(&dir, Some(&name))
+        });
         cx.spawn(async move |this, cx| {
-            let Some(mut path) = await_path(path, &this, cx).await else {
+            let prompt = match immediate_prompt {
+                Some(prompt) => prompt,
+                None => {
+                    // Let deferred `close_window` and Windows' async
+                    // `DestroyWindow` + `WM_GPUI_CLOSE_ONE_WINDOW` settle so
+                    // `GetActiveWindow()` no longer points at a closing overlay.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        cx.prompt_for_new_path(&dir, Some(&name))
+                    })
+                }
+            };
+            let Some(mut path) = await_path(prompt, &this, cx).await else {
                 // Save dialog dismissed: nothing will follow to flush the
                 // hidden overlays, so release them and the busy phase here.
                 this.update(cx, |this, cx| {
@@ -3491,7 +3527,7 @@ impl Controller {
                                 }
                                 ScrollFinishAction::Save => {
                                     this.remember(&captured, cx);
-                                    this.save_image(captured, cx);
+                                    this.save_image_after_close(captured, cx);
                                 }
                                 ScrollFinishAction::Pin => {
                                     this.remember(&captured, cx);
@@ -3848,7 +3884,7 @@ impl Controller {
 }
 
 /// Await a `prompt_for_new_path` answer; `None` when cancelled or failed.
-async fn await_path<E>(
+async fn await_path<E: std::fmt::Display>(
     prompt: impl Future<Output = Result<Result<Option<PathBuf>>, E>>,
     this: &WeakEntity<Controller>,
     cx: &mut AsyncApp,
@@ -3865,7 +3901,20 @@ async fn await_path<E>(
             .ok();
             None
         }
-        Err(_) => None,
+        Err(err) => {
+            this.update(cx, |this, cx| {
+                this.fail(
+                    t!(
+                        "controller.save_dialog_failed",
+                        error = format!("dialog channel closed: {err}")
+                    )
+                    .to_string(),
+                    cx,
+                )
+            })
+            .ok();
+            None
+        }
     }
 }
 
@@ -4053,9 +4102,15 @@ fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
 }
 
 fn default_save_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    #[cfg(target_os = "windows")]
+    let home_vars = ["USERPROFILE", "HOME"];
+    #[cfg(not(target_os = "windows"))]
+    let home_vars = ["HOME", "USERPROFILE"];
+    let home = home_vars
+        .into_iter()
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
+        .find(|dir| dir.is_dir())
         .unwrap_or_else(std::env::temp_dir);
     ["Pictures", "Desktop"]
         .iter()
