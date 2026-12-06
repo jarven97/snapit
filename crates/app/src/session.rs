@@ -167,6 +167,12 @@ impl SessionFrame {
         self.frame.shot.monitor().id
     }
 
+    #[cfg(target_os = "windows")]
+    pub fn monitor_physical_rect(&self) -> (i32, i32, i32, i32) {
+        let monitor = self.frame.shot.monitor();
+        (monitor.x, monitor.y, monitor.width as i32, monitor.height as i32)
+    }
+
     /// Monitor units (see `snapit_capture`) per logical window pixel.
     fn units_per_px(&self) -> f32 {
         let width = self.display_bounds.size.width.as_f32();
