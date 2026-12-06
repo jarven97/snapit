@@ -17,7 +17,7 @@ use gpui_kit::{
     Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, ArrowStyle, Tool};
+use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
 
 struct ToolDescriptor {
     tool: Tool,
@@ -269,10 +269,13 @@ pub fn append_export_actions(
 /// ColorPicker + 88 px Slider + value label + optional tool controls + Delete.
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
     pub current: ArrowStyle,
     pub on_select: ArrowStyleHandler,
+    pub current_path: ArrowPath,
+    pub on_select_path: ArrowPathHandler,
 }
 
 fn arrow_style_label(style: ArrowStyle) -> String {
@@ -282,6 +285,14 @@ fn arrow_style_label(style: ArrowStyle) -> String {
         ArrowStyle::Open => "overlay.arrow.style.open",
         ArrowStyle::Dashed => "overlay.arrow.style.dashed",
         ArrowStyle::Double => "overlay.arrow.style.double",
+    };
+    t!(key).to_string()
+}
+
+fn arrow_path_label(path: ArrowPath) -> String {
+    let key = match path {
+        ArrowPath::Curve => "overlay.arrow.path.curve",
+        ArrowPath::Polyline => "overlay.arrow.path.polyline",
     };
     t!(key).to_string()
 }
@@ -357,7 +368,38 @@ pub fn render_annotation_style_bar(
                     .on_click(move |event, window, cx| on_select(style, event, window, cx)),
                 );
             }
-            this.child(toolbar_divider(theme)).child(group)
+            let on_select_path = Rc::new(controls.on_select_path);
+            let mut path_group = h_flex().items_center().gap_0p5();
+            for path in ArrowPath::ALL {
+                let on_select_path = on_select_path.clone();
+                let label = arrow_path_label(path);
+                let selected = controls.current_path == path;
+                let preview = canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        annotate::paint_arrow_path_preview(window, bounds, path, icon_color);
+                    },
+                )
+                .w(px(16.))
+                .h(px(14.));
+                path_group = path_group.child(
+                    Button::new(SharedString::from(format!(
+                        "{id_prefix}-arrow-path-{}",
+                        path.as_str()
+                    )))
+                    .small()
+                    .ghost()
+                    .selected(selected)
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .child(preview)
+                    .on_click(move |event, window, cx| on_select_path(path, event, window, cx)),
+                );
+            }
+            this.child(toolbar_divider(theme))
+                .child(group)
+                .child(toolbar_divider(theme))
+                .child(path_group)
         })
         .when_some(on_delete, |this, on_delete| {
             this.child(

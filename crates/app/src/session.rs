@@ -1784,6 +1784,44 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_arrow_path(
+        &mut self,
+        arrow_path: annotate::ArrowPath,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_arrow_path(arrow_path);
+        cx.notify();
+    }
+
+    pub fn hover_annotation(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(selection) = self.committed_selection() else {
+            return false;
+        };
+        let local = local_point(selection.bounds(), position);
+        if self.annotations.pointer_hover(local[0], local[1]) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn click_multi_arrow(
+        &mut self,
+        position: Point<Pixels>,
+        double_click: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = self.committed_selection() else {
+            return false;
+        };
+        let local = local_point(selection.bounds(), position);
+        if self.annotations.click_multi_arrow(local[0], local[1], double_click) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Only the remembered defaults are durable. A picked shape's style lives
     /// with this capture and is baked into the exported image: restyling a
     /// selection never touches `config()`, so this is safe even while a shape
@@ -1811,7 +1849,9 @@ impl CaptureSession {
             return AnnotationPick::None;
         };
         let local = local_point(bounds, position);
-        let pick = if double_click && self.annotations.begin_text_edit(local[0], local[1]) {
+        let pick = if double_click && self.annotations.remove_bend_at(local[0], local[1]) {
+            AnnotationPick::Handle
+        } else if double_click && self.annotations.begin_text_edit(local[0], local[1]) {
             AnnotationPick::Text
         } else {
             match self.annotations.begin_edit(local[0], local[1]) {

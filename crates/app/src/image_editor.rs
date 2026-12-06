@@ -1265,14 +1265,25 @@ impl ImageEditorView {
         let Some(local) = self.to_logical(event.position) else {
             return;
         };
-        if self.annotations.select_at(local[0], local[1]) {
-            if event.click_count >= 2 && self.annotations.begin_text_edit(local[0], local[1]) {
-                self.style_open = false;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            let _ = self.annotations.begin_edit(local[0], local[1]);
+        if self.annotations.is_drawing_multi_arrow() {
+            self.annotations
+                .click_multi_arrow(local[0], local[1], event.click_count >= 2);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.click_count >= 2 && self.annotations.remove_bend_at(local[0], local[1]) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.click_count >= 2 && self.annotations.begin_text_edit(local[0], local[1]) {
+            self.style_open = false;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.annotations.begin_edit(local[0], local[1]) != crate::annotate::EditStart::None {
             self.style_open = true;
             cx.stop_propagation();
             cx.notify();
@@ -1358,6 +1369,10 @@ impl ImageEditorView {
         if self.annotations.is_dragging() {
             self.annotations.pointer_move(local[0], local[1]);
             cx.notify();
+        } else if self.annotations.is_drawing_multi_arrow()
+            && self.annotations.pointer_hover(local[0], local[1])
+        {
+            cx.notify();
         }
     }
 
@@ -1392,6 +1407,28 @@ impl ImageEditorView {
             && !stroke.modifiers.alt
             && !stroke.modifiers.shift;
         if !self.annotations.is_typing() {
+            if self.annotations.is_drawing_multi_arrow() && plain {
+                let handled = match stroke.key.as_str() {
+                    "backspace" | "delete" => {
+                        self.annotations.backspace();
+                        true
+                    }
+                    "enter" => {
+                        self.annotations.commit();
+                        true
+                    }
+                    "escape" => {
+                        self.annotations.cancel_draft();
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if plain && stroke.key == "space" {
                 if !self.space_panning {
                     self.space_panning = true;
@@ -1629,7 +1666,7 @@ impl Render for ImageEditorView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelEditor, window, cx| {
-                if this.annotations.is_typing() {
+                if this.annotations.is_typing() || this.annotations.is_drawing_multi_arrow() {
                     this.annotations.cancel_draft();
                     cx.notify();
                 } else {
@@ -2399,13 +2436,27 @@ impl Render for ImageEditorView {
                                                 &self.size_sliders[active.style_index()],
                                                 Some(capture_toolbar::ArrowStyleControls {
                                                     current: arrow_style,
-                                                    on_select: Box::new(move |style, _, _, cx| {
-                                                        arrow_view.update(cx, |this, cx| {
-                                                            this.annotations.set_arrow_style(style);
-                                                            this.persist_defaults(cx);
-                                                            cx.notify();
-                                                        });
-                                                    }),
+                                                    on_select: {
+                                                        let style_view = arrow_view.clone();
+                                                        Box::new(move |style, _, _, cx| {
+                                                            style_view.update(cx, |this, cx| {
+                                                                this.annotations.set_arrow_style(style);
+                                                                this.persist_defaults(cx);
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                    },
+                                                    current_path: self.annotations.arrow_path(),
+                                                    on_select_path: {
+                                                        let path_view = arrow_view;
+                                                        Box::new(move |path, _, _, cx| {
+                                                            path_view.update(cx, |this, cx| {
+                                                                this.annotations.set_arrow_path(path);
+                                                                this.persist_defaults(cx);
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                    },
                                                 }),
                                                 on_delete,
                                                 &theme,

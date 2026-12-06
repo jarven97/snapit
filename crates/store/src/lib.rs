@@ -6,8 +6,8 @@ mod history;
 mod paths;
 
 pub use config::{
-    AnnotationConfig, AnnotationStyle, AnnotationTool, ArrowStyle, CaptureConfig, Config,
-    ConfigStore, GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig,
+    AnnotationConfig, AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, CaptureConfig,
+    Config, ConfigStore, GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig,
     OcrConfig, RecordingConfig, TextWatermarkConfig, ThemePreference, WatermarkConfig,
     WatermarkElement, WatermarkKind, WatermarkPlacement, WatermarkPreset, WatermarkTarget,
     WatermarkTemplate,
