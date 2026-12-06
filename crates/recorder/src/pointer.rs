@@ -528,6 +528,8 @@ impl PointerState {
                 WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo},
             },
         };
+        // SAFETY: `CURSORINFO` and `POINT` are valid stack out-buffers and
+        // `GetAsyncKeyState` is safe to call with standard virtual-key codes.
         unsafe {
             let mut info = CURSORINFO {
                 cbSize: std::mem::size_of::<CURSORINFO>() as u32,
@@ -1592,6 +1594,8 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
 
     impl Drop for CursorGdiResources {
         fn drop(&mut self) {
+            // SAFETY: Each stored GDI handle is owned exclusively by this guard
+            // and released in reverse acquisition order.
             unsafe {
                 if let (Some(dc), Some(previous)) = (self.dc, self.previous) {
                     SelectObject(dc, previous);
@@ -1612,6 +1616,9 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         }
     }
 
+    // SAFETY: All GDI objects returned by Win32 are immediately registered in
+    // `CursorGdiResources` for deterministic cleanup, and DIB slices never
+    // overlap the `DrawIconEx` call that mutates the DIB through `dc`.
     unsafe {
         let mut icon = ICONINFO::default();
         GetIconInfo(HICON(handle as *mut _), &mut icon).ok()?;
@@ -1673,10 +1680,9 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             return None;
         }
         resources.previous = Some(previous);
-        let bgra = std::slice::from_raw_parts_mut(bits.cast::<u8>(), byte_len);
-        for pixel in bgra.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&[0, 0, 0, 0]);
-        }
+        // Zero the DIB before handing `dc` to `DrawIconEx`, dropping the
+        // mutable slice before GDI mutates the backing memory.
+        std::slice::from_raw_parts_mut(bits.cast::<u8>(), byte_len).fill(0);
         let result = DrawIconEx(
             HDC(dc.0),
             0,
@@ -1688,6 +1694,8 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             None,
             DI_NORMAL,
         );
+        // Re-borrow as a shared slice only after `DrawIconEx` has finished.
+        let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), byte_len);
         let image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
             let pixel = &bgra[(y as usize * width as usize + x as usize) * 4..][..4];
             if result.is_ok() {
