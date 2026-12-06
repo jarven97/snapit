@@ -52,6 +52,7 @@ struct MfSession;
 
 impl MfSession {
     fn new() -> Result<Self> {
+        // SAFETY: `MFStartup` is reference-counted and paired with `MFShutdown` in `Drop`.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.context("Media Foundation unavailable")?;
         Ok(Self)
     }
@@ -59,6 +60,7 @@ impl MfSession {
 
 impl Drop for MfSession {
     fn drop(&mut self) {
+        // SAFETY: Balances the `MFStartup` call made in `MfSession::new`.
         let _ = unsafe { MFShutdown() };
     }
 }
@@ -69,6 +71,7 @@ struct ComSession;
 
 impl ComSession {
     fn new() -> Result<Self> {
+        // SAFETY: Per-thread MTA initialization paired with `CoUninitialize` in `Drop`.
         let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if result.is_err() {
             return Err(windows::core::Error::from(result).into());
@@ -79,6 +82,7 @@ impl ComSession {
 
 impl Drop for ComSession {
     fn drop(&mut self) {
+        // SAFETY: Balances the successful `CoInitializeEx` on this thread.
         unsafe { CoUninitialize() };
     }
 }
@@ -91,6 +95,7 @@ struct LockedMfBuffer<'a> {
 
 impl Drop for LockedMfBuffer<'_> {
     fn drop(&mut self) {
+        // SAFETY: Balances the matching `IMFMediaBuffer::Lock` call.
         let _ = unsafe { self.buffer.Unlock() };
     }
 }
@@ -99,6 +104,7 @@ impl<'a> LockedMfBuffer<'a> {
     fn lock(buffer: &'a IMFMediaBuffer, required_bytes: u32) -> Result<(Self, *mut u8)> {
         let mut raw = std::ptr::null_mut();
         let mut max_bytes = 0;
+        // SAFETY: `raw` and `max_bytes` are valid out-pointers; unlocked by `LockedMfBuffer::drop`.
         unsafe { buffer.Lock(&mut raw, Some(&mut max_bytes), None) }?;
         let locked = Self { buffer };
         validate_locked_buffer(max_bytes, required_bytes)?;
@@ -246,6 +252,8 @@ impl Mp4Sink {
         {
             let (_locked, raw) = LockedMfBuffer::lock(&buffer, total_bytes)?;
             // RGBA in, BGRA out, rows bottom-up: RGB32 is a DIB.
+            // SAFETY: `LockedMfBuffer::lock` verified `raw` is non-null with at
+            // least `total_bytes == stride * height` writable bytes, and `[u8; 4]` has align 1.
             unsafe {
                 for y in 0..height as usize {
                     let row = raw.add((height as usize - 1 - y) * stride);
@@ -490,6 +498,8 @@ impl HdrMp4Sink {
         let copy_started = Instant::now();
         {
             let (_locked, raw) = LockedMfBuffer::lock(&buffer, total_bytes)?;
+            // SAFETY: `LockedMfBuffer::lock` verified `raw` is non-null and holds
+            // at least `total_bytes` writable bytes for the lifetime of `_locked`.
             let dst = unsafe { std::slice::from_raw_parts_mut(raw, total_bytes as usize) };
             let (luma, chroma) = dst.split_at_mut(luma_len);
             for (destination, source, plane_height) in [

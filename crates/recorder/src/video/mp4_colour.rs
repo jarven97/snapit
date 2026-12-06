@@ -278,6 +278,8 @@ fn copy_file(source: &Path, temporary: &Path) -> std::io::Result<()> {
         Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, CopyFileExW},
         core::HSTRING,
     };
+    // SAFETY: Both `HSTRING` paths are NUL-terminated UTF-16 strings alive for
+    // the duration of the synchronous Win32 call.
     unsafe {
         CopyFileExW(
             &HSTRING::from(source.as_os_str()),
@@ -311,6 +313,8 @@ fn replace_file(path: &Path, temporary: &Path) -> Result<()> {
         Win32::Storage::FileSystem::{REPLACEFILE_WRITE_THROUGH, ReplaceFileW},
         core::HSTRING,
     };
+    // SAFETY: Both `HSTRING` paths are NUL-terminated UTF-16 strings alive for
+    // the duration of the synchronous Win32 call.
     unsafe {
         ReplaceFileW(
             &HSTRING::from(path.as_os_str()),
