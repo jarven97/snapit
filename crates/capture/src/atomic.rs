@@ -91,6 +91,7 @@ fn publish(temporary: &Path, path: &Path) -> Result<()> {
         let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // std::fs::rename cannot replace an existing file on Windows. Doing the
         // replacement in one OS call avoids a remove-then-rename data-loss gap.
+        // SAFETY: `from` and `to` are NUL-terminated UTF-16 buffers that outlive the call.
         unsafe {
             MoveFileExW(
                 PCWSTR(from.as_ptr()),

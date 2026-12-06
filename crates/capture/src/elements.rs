@@ -71,7 +71,10 @@ fn same(a: Region, b: Region) -> bool {
 mod imp {
     use std::{ffi::c_void, ptr};
 
-    use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, kCFBooleanTrue};
+    use objc2_core_foundation::{
+        CFBoolean, CFDictionary, CFGetTypeID, CFRetained, CFString, CFType, ConcreteType as _,
+        kCFBooleanTrue,
+    };
 
     use super::{ElementHit, ElementRole, Region, WindowInfo, keep, same};
 
@@ -140,6 +143,7 @@ mod imp {
     impl Drop for Owned {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `Owned` holds a +1 retained CoreFoundation reference.
                 unsafe { CFRelease(self.0) };
             }
         }
@@ -148,6 +152,8 @@ mod imp {
     fn copy_attr(element: AXUIElementRef, attribute: &str) -> Option<Owned> {
         let key = CFString::from_str(attribute);
         let mut value: CFTypeRef = ptr::null();
+        // SAFETY: `element` is a live `AXUIElementRef`, `key` is a valid `CFString`,
+        // and `value` is a valid out-pointer that receives a +1 CF object on success.
         let error = unsafe {
             AXUIElementCopyAttributeValue(
                 element,
@@ -162,6 +168,12 @@ mod imp {
 
     fn string_attr(element: AXUIElementRef, attribute: &str) -> Option<String> {
         let value = copy_attr(element, attribute)?;
+        // SAFETY: `value` owns a non-null CoreFoundation object for this scope.
+        let cf_type = unsafe { &*(value.get() as *const CFType) };
+        if CFGetTypeID(Some(cf_type)) != CFString::type_id() {
+            return None;
+        }
+        // SAFETY: `CFGetTypeID` confirmed `value` is a `CFString`.
         let string = unsafe { &*(value.get() as *const CFString) };
         Some(string.to_string())
     }
@@ -169,6 +181,7 @@ mod imp {
     fn point_attr(element: AXUIElementRef, attribute: &str) -> Option<CGPoint> {
         let value = copy_attr(element, attribute)?;
         let mut point = CGPoint::default();
+        // SAFETY: `point` is a valid writable `CGPoint` matching `AX_VALUE_CG_POINT`.
         let ok = unsafe {
             AXValueGetValue(
                 value.get(),
@@ -182,6 +195,7 @@ mod imp {
     fn size_attr(element: AXUIElementRef, attribute: &str) -> Option<CGSize> {
         let value = copy_attr(element, attribute)?;
         let mut size = CGSize::default();
+        // SAFETY: `size` is a valid writable `CGSize` matching `AX_VALUE_CG_SIZE`.
         let ok = unsafe {
             AXValueGetValue(
                 value.get(),
@@ -195,6 +209,7 @@ mod imp {
     fn rect_attr(element: AXUIElementRef, attribute: &str) -> Option<CGRect> {
         let value = copy_attr(element, attribute)?;
         let mut rect = CGRect::default();
+        // SAFETY: `rect` is a valid writable `CGRect` matching `AX_VALUE_CG_RECT`.
         let ok = unsafe {
             AXValueGetValue(
                 value.get(),
@@ -273,6 +288,7 @@ mod imp {
     }
 
     pub fn accessibility_available() -> bool {
+        // SAFETY: `AXIsProcessTrusted` takes no arguments and is thread-safe.
         unsafe { AXIsProcessTrusted() != 0 }
     }
 
@@ -280,10 +296,12 @@ mod imp {
     /// prompts while the app is untrusted; otherwise this is a no-op.
     pub fn request_accessibility() {
         let key = CFString::from_str("AXTrustedCheckOptionPrompt");
+        // SAFETY: `kCFBooleanTrue` is an immutable CoreFoundation global constant.
         let Some(value) = (unsafe { kCFBooleanTrue }) else {
             return;
         };
         let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[&*key], &[value]);
+        // SAFETY: `options` is a valid `CFDictionary` alive for the duration of the call.
         unsafe {
             AXIsProcessTrustedWithOptions(CFRetained::as_ptr(&options).cast().as_ptr());
         }
@@ -293,9 +311,13 @@ mod imp {
         if window.pid == 0 || !accessibility_available() {
             return Vec::new();
         }
+        let Ok(pid) = i32::try_from(window.pid) else {
+            return Vec::new();
+        };
+        // SAFETY: `AXUIElementCreateApplication` and `AXUIElementCopyElementAtPosition`
+        // return +1 retained references that are immediately wrapped in `Owned`.
         unsafe {
-            let Some(application) = Owned::new(AXUIElementCreateApplication(window.pid as i32))
-            else {
+            let Some(application) = Owned::new(AXUIElementCreateApplication(pid)) else {
                 return Vec::new();
             };
             let mut hit: AXUIElementRef = ptr::null();
@@ -338,7 +360,7 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use std::{ffi::c_void, ptr, sync::Once};
+    use std::{cell::Cell, ffi::c_void, ptr};
 
     use windows::{
         Win32::{
@@ -370,6 +392,7 @@ mod imp {
     }
 
     fn element_role(accessible: &IAccessible, child: &VARIANT) -> ElementRole {
+        // SAFETY: `accessible` is a live COM interface and `child` is a valid `VARIANT`.
         let Ok(value) = (unsafe { accessible.get_accRole(child) }) else {
             return ElementRole::Unknown;
         };
@@ -382,14 +405,24 @@ mod imp {
     }
 
     fn ensure_com() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        thread_local! {
+            static COM_INITIALIZED: Cell<bool> = const { Cell::new(false) };
+        }
+        COM_INITIALIZED.with(|initialized| {
+            if !initialized.replace(true) {
+                // SAFETY: COM apartment initialization is per-thread and safe to call
+                // once on any thread that queries MSAA.
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                }
+            }
         });
     }
 
     fn child_self() -> VARIANT {
         let mut variant = VARIANT::default();
+        // SAFETY: Setting the discriminant `vt = VT_I4` and matching `lVal` field
+        // initializes a valid `CHILDID_SELF` (0) `VARIANT`.
         unsafe {
             let inner = &mut *variant.Anonymous.Anonymous;
             inner.vt = VT_I4;
@@ -403,6 +436,7 @@ mod imp {
 
     impl Drop for OwnedVariant {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is an initialized `VARIANT` owned by this guard.
             unsafe {
                 let _ = VariantClear(&mut self.0);
             }
@@ -411,6 +445,8 @@ mod imp {
 
     fn location(accessible: &IAccessible, child: &VARIANT) -> Option<Region> {
         let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
+        // SAFETY: All four coordinate out-pointers are valid stack variables and
+        // `child` is an initialized `VARIANT`.
         unsafe {
             accessible
                 .accLocation(&mut x, &mut y, &mut width, &mut height, child)
@@ -421,6 +457,7 @@ mod imp {
     }
 
     fn parent(accessible: &IAccessible) -> Option<IAccessible> {
+        // SAFETY: `accessible` is a valid COM `IAccessible` pointer.
         let parent: IDispatch = unsafe { accessible.accParent().ok()? };
         parent.cast().ok()
     }
@@ -431,6 +468,9 @@ mod imp {
         }
         ensure_com();
         let hwnd = HWND(window.id as usize as *mut c_void);
+        // SAFETY: COM is initialized on this thread; `AccessibleObjectFromWindow`
+        // writes a non-null +1 `IAccessible` pointer on success, which `from_raw`
+        // takes ownership of.
         unsafe {
             let mut raw: *mut c_void = ptr::null_mut();
             if AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, &IAccessible::IID, &mut raw).is_err()
