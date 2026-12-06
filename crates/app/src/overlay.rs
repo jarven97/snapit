@@ -1434,6 +1434,7 @@ impl OverlayView {
         let current = annotations.tool();
         let active_tool = annotations.active_tool();
         let style_size = annotations.style().size;
+        let arrow_style = annotations.arrow_style();
         let picked = annotations.selected().is_some();
         let can_undo = annotations.can_undo();
         let multi = session.multi_selection();
@@ -1718,6 +1719,20 @@ impl OverlayView {
                             style_size,
                             &self.color_picker,
                             &self.size_sliders[active_tool.style_index()],
+                            Some(capture_toolbar::ArrowStyleControls {
+                                current: arrow_style,
+                                on_select: {
+                                    let arrow_overlay = overlay.clone();
+                                    Box::new(move |style, _, _, cx| {
+                                        arrow_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_arrow_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
+                            }),
                             on_delete,
                             &theme,
                         )),
@@ -2276,6 +2291,7 @@ impl OverlayView {
         let current = layer.tool();
         let can_undo = layer.can_undo();
         let style = layer.style();
+        let arrow_style = layer.arrow_style();
         let active = layer.active_tool();
         let picked = layer.selected().is_some();
         let bar_size = size(
@@ -2346,6 +2362,22 @@ impl OverlayView {
                 style.size,
                 &self.color_picker,
                 &self.size_sliders[active.style_index()],
+                Some(capture_toolbar::ArrowStyleControls {
+                    current: arrow_style,
+                    on_select: {
+                        let arrow_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            arrow_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_arrow_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
+                }),
                 on_delete,
                 &theme,
             ));
