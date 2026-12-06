@@ -105,12 +105,25 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// 选区浮层（含滚动标注状态）放在 Pin（101）之上；仅用作录制/滚动边框时降到
-/// 控制条（101）之下。
+/// 窗口层级全部保持在 `NSPopUpMenuWindowLevel`（101）以下，避免全屏选区浮层遮挡
+/// macOS 输入法候选框（第三方输入法与部分系统环境下候选窗层级为 101 或更低），
+/// 同时高于菜单栏（`NSMainMenuWindowLevel` = 24）与状态栏（25）：
+/// 选区浮层（27）> Pin / 录制条 / 滚动条（26）> 录制/滚动边框（25）> 菜单栏（24）。
 #[cfg(target_os = "macos")]
-const OVERLAY_WINDOW_LEVEL: isize = 102;
+const OVERLAY_WINDOW_LEVEL: isize = 27;
 #[cfg(target_os = "macos")]
-const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 100;
+const FLOATING_WINDOW_LEVEL: isize = 26;
+#[cfg(target_os = "macos")]
+const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 25;
+
+/// 将 Pin / 录制条 / 滚动条等浮动 PopUp 窗放到 `FLOATING_WINDOW_LEVEL`（低于选区浮层
+/// 且远低于输入法候选栏，避免使用 GPUI PopUp 默认的 101）。
+pub(crate) fn set_floating_window_level(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    macos_window::set_window_level(window, FLOATING_WINDOW_LEVEL);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
 
 /// 预建浮层在冻结帧到达前先以零 alpha 上屏（仅 macOS），让 GPUI 提前建好
 /// surface，又不闪出窗口底色。Windows 的窗口在首帧之前就已显示，所以它在
@@ -3294,7 +3307,7 @@ mod macos_window {
 
     /// GPUI 把浮层建成 titled 面板，AppKit 默认把它压到菜单栏下，再异步改 borderless 移回
     /// 全屏就会闪一下。这里替换 GPUIPanel 的 constrainFrameRect:toScreen:，全屏帧从创建起就
-    /// 不被下压（titled 已无 chrome、level 101 盖住菜单栏），无需任何异步改样式。
+    /// 不被下压（titled 已无 chrome、level 27 盖住菜单栏），无需任何异步改样式。
     pub fn install() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| unsafe {

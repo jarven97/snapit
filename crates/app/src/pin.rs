@@ -433,6 +433,7 @@ impl PinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::overlay::set_floating_window_level(window);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let (width, height) = image.dimensions();
