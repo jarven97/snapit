@@ -38,7 +38,13 @@ pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
     let width = CGImage::width(Some(&image));
     let height = CGImage::height(Some(&image));
     let stride = CGImage::bytes_per_row(Some(&image));
-    if width == 0 || height == 0 || stride < width * 4 {
+    let row_bytes = width
+        .checked_mul(4)
+        .ok_or_else(|| anyhow!("image width overflow: {width}"))?;
+    let total_bytes = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| anyhow!("image size overflow: {width}x{height}"))?;
+    if width == 0 || height == 0 || stride < row_bytes {
         return Err(anyhow!(
             "unexpected image layout {width}x{height} stride {stride}"
         ));
@@ -46,16 +52,26 @@ pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
     let provider = CGImage::data_provider(Some(&image))
         .ok_or_else(|| anyhow!("image has no data provider"))?;
     let data = CGDataProvider::data(Some(&provider)).ok_or_else(|| anyhow!("image has no data"))?;
-    let len = data.length() as usize;
-    if len < (height - 1) * stride + width * 4 {
+    let len = usize::try_from(data.length())
+        .map_err(|_| anyhow!("image data has negative length {}", data.length()))?;
+    let min_len = (height - 1)
+        .checked_mul(stride)
+        .and_then(|offset| offset.checked_add(row_bytes))
+        .ok_or_else(|| anyhow!("image stride overflow: {width}x{height} stride {stride}"))?;
+    if len < min_len {
         return Err(anyhow!(
             "image data is {len} bytes, too short for {width}x{height}"
         ));
     }
-    // SAFETY: the provider owns `len` bytes for as long as `data` is alive.
-    let raw = unsafe { std::slice::from_raw_parts(data.byte_ptr(), len) };
+    let ptr = data.byte_ptr();
+    if ptr.is_null() {
+        return Err(anyhow!("image data returned null byte pointer"));
+    }
+    // SAFETY: `ptr` is verified non-null and `data` owns at least `len` readable
+    // bytes for the entire lifetime of `raw`.
+    let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
 
-    let mut pixels = vec![0u8; width * height * 4];
+    let mut pixels = vec![0u8; total_bytes];
     bgra_to_rgba(raw, &mut pixels, width, height, stride);
     RgbaImage::from_raw(width as u32, height as u32, pixels)
         .ok_or_else(|| anyhow!("RGBA buffer is the wrong size"))
