@@ -650,6 +650,149 @@ impl SettingsView {
                         .description(t!("settings.selection_shadow.desc").to_string()),
                     ]),
             )
+            .group(
+                SettingGroup::new()
+                    .title(t!("settings.group.annotation_toolbar").to_string())
+                    .items([
+                        SettingItem::new(
+                            t!("settings.annotation_toolbar.title").to_string(),
+                            SettingField::render(|_, _, cx| {
+                                let theme = cx.theme();
+                                let annotations = AppSettings::get(cx).annotations.clone();
+                                let order = annotations.toolbar_order.clone();
+                                let total = order.len();
+                                let move_up_tip = t!("settings.annotation_toolbar.move_up").to_string();
+                                let move_down_tip = t!("settings.annotation_toolbar.move_down").to_string();
+                                let in_more_label = t!("settings.annotation_toolbar.in_more").to_string();
+
+                                let mut list = v_flex()
+                                    .w_full()
+                                    .rounded(theme.radius)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.background)
+                                    .overflow_hidden();
+
+                                for (ix, &key) in order.iter().enumerate() {
+                                    let tool = crate::annotate::Tool::from_key(key);
+                                    let icon = crate::capture_toolbar::tool_icon(tool);
+                                    let label = crate::capture_toolbar::tool_label(tool);
+                                    let visible = annotations.is_tool_visible(key);
+                                    let slug = key.as_str();
+
+                                    list = list.child(
+                                        h_flex()
+                                            .w_full()
+                                            .px_3()
+                                            .py_2()
+                                            .gap_2()
+                                            .items_center()
+                                            .justify_between()
+                                            .when(ix > 0, |this| {
+                                                this.border_t_1().border_color(theme.border)
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(
+                                                        Icon::new(icon)
+                                                            .small()
+                                                            .text_color(if visible {
+                                                                theme.foreground
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(if visible {
+                                                                theme.foreground
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            })
+                                                            .child(label),
+                                                    )
+                                                    .when(!visible, |this| {
+                                                        this.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .px_1p5()
+                                                                .py_0p5()
+                                                                .rounded(px(4.))
+                                                                .bg(theme.secondary)
+                                                                .text_color(theme.muted_foreground)
+                                                                .child(in_more_label.clone()),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "ann-tool-up-{slug}"
+                                                        )))
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(LucideIcon::ChevronUp)
+                                                        .tooltip(move_up_tip.clone())
+                                                        .disabled(ix == 0)
+                                                        .on_click(move |_, _, cx| {
+                                                            AppSettings::update(cx, |config| {
+                                                                config.annotations.move_tool(key, -1);
+                                                            });
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "ann-tool-down-{slug}"
+                                                        )))
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(LucideIcon::ChevronDown)
+                                                        .tooltip(move_down_tip.clone())
+                                                        .disabled(ix + 1 >= total)
+                                                        .on_click(move |_, _, cx| {
+                                                            AppSettings::update(cx, |config| {
+                                                                config.annotations.move_tool(key, 1);
+                                                            });
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        Switch::new(SharedString::from(format!(
+                                                            "ann-tool-vis-{slug}"
+                                                        )))
+                                                        .checked(visible)
+                                                        .on_click(move |checked, _, cx| {
+                                                            let checked = *checked;
+                                                            AppSettings::update(cx, |config| {
+                                                                config
+                                                                    .annotations
+                                                                    .set_tool_visible(key, checked);
+                                                            });
+                                                        }),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                list
+                            })
+                            .on_reset(
+                                |cx: &App| !AppSettings::get(cx).annotations.is_toolbar_default(),
+                                |_, cx: &mut App| {
+                                    AppSettings::update(cx, |config| {
+                                        config.annotations.reset_toolbar()
+                                    })
+                                },
+                            ),
+                        )
+                        .description(t!("settings.annotation_toolbar.desc").to_string())
+                        .layout(Axis::Vertical),
+                    ]),
+            )
     }
 
     fn watermark_page(&mut self, cx: &mut Context<Self>) -> SettingPage {

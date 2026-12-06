@@ -252,6 +252,7 @@ fn drag_window(window: &mut Window) {
 pub(crate) fn render_scroll_bar_card(
     controller: Entity<Controller>,
     snap: &ScrollSnapshot,
+    annotation_config: &snapit_store::AnnotationConfig,
     active_tool: Option<Tool>,
     preview_visible: bool,
     can_act: bool,
@@ -296,6 +297,7 @@ pub(crate) fn render_scroll_bar_card(
         capture_toolbar::append_annotation_tools(
             Toolbar::new(SharedString::from(format!("{id_prefix}-actions"))).p_0(),
             id_prefix,
+            annotation_config,
             active_tool,
             can_undo,
             !can_export,
@@ -574,6 +576,7 @@ impl Render for ScrollBar {
                 render_scroll_bar_card(
                     self.controller.clone(),
                     &snap,
+                    &crate::settings::AppSettings::get(cx).annotations,
                     None,
                     preview_visible,
                     can_act,

@@ -366,6 +366,31 @@ impl AnnotationTool {
         Self::Step,
     ];
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rect => "rect",
+            Self::Arrow => "arrow",
+            Self::Line => "line",
+            Self::Pen => "pen",
+            Self::Mosaic => "mosaic",
+            Self::Text => "text",
+            Self::Step => "step",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rect" => Some(Self::Rect),
+            "arrow" => Some(Self::Arrow),
+            "line" => Some(Self::Line),
+            "pen" => Some(Self::Pen),
+            "mosaic" => Some(Self::Mosaic),
+            "text" => Some(Self::Text),
+            "step" => Some(Self::Step),
+            _ => None,
+        }
+    }
+
     pub fn default_style(self) -> AnnotationStyle {
         let size = match self {
             Self::Rect | Self::Arrow | Self::Line | Self::Pen => 4,
@@ -439,6 +464,15 @@ pub struct AnnotationConfig {
     pub text: AnnotationStyle,
     #[serde(default = "default_step")]
     pub step: AnnotationStyle,
+    /// Display order of annotation tools across screenshot, scroll-capture, and editor toolbars.
+    #[serde(
+        default = "default_toolbar_order",
+        deserialize_with = "deserialize_toolbar_order"
+    )]
+    pub toolbar_order: Vec<AnnotationTool>,
+    /// Tools tucked into the "More tools" overflow dropdown instead of pinned on the main bar.
+    #[serde(default, deserialize_with = "deserialize_toolbar_hidden")]
+    pub toolbar_hidden: Vec<AnnotationTool>,
 }
 
 impl AnnotationConfig {
@@ -480,6 +514,58 @@ impl AnnotationConfig {
             style.color &= 0x00FF_FFFF;
             self.set(tool, style);
         }
+        self.toolbar_order = normalize_toolbar_order(std::mem::take(&mut self.toolbar_order));
+        self.toolbar_hidden = normalize_toolbar_hidden(std::mem::take(&mut self.toolbar_hidden));
+    }
+
+    pub fn toolbar_visible_tools(&self) -> Vec<AnnotationTool> {
+        self.toolbar_order
+            .iter()
+            .copied()
+            .filter(|tool| !self.toolbar_hidden.contains(tool))
+            .collect()
+    }
+
+    pub fn toolbar_overflow_tools(&self) -> Vec<AnnotationTool> {
+        self.toolbar_order
+            .iter()
+            .copied()
+            .filter(|tool| self.toolbar_hidden.contains(tool))
+            .collect()
+    }
+
+    pub fn is_tool_visible(&self, tool: AnnotationTool) -> bool {
+        !self.toolbar_hidden.contains(&tool)
+    }
+
+    pub fn set_tool_visible(&mut self, tool: AnnotationTool, visible: bool) {
+        if visible {
+            self.toolbar_hidden.retain(|item| *item != tool);
+        } else if !self.toolbar_hidden.contains(&tool) {
+            self.toolbar_hidden.push(tool);
+        }
+    }
+
+    pub fn move_tool(&mut self, tool: AnnotationTool, delta: isize) -> bool {
+        self.toolbar_order = normalize_toolbar_order(std::mem::take(&mut self.toolbar_order));
+        let Some(ix) = self.toolbar_order.iter().position(|item| *item == tool) else {
+            return false;
+        };
+        let target = ix as isize + delta;
+        if target < 0 || target >= self.toolbar_order.len() as isize {
+            return false;
+        }
+        self.toolbar_order.swap(ix, target as usize);
+        true
+    }
+
+    pub fn is_toolbar_default(&self) -> bool {
+        self.toolbar_order == AnnotationTool::ALL && self.toolbar_hidden.is_empty()
+    }
+
+    pub fn reset_toolbar(&mut self) {
+        self.toolbar_order = default_toolbar_order();
+        self.toolbar_hidden.clear();
     }
 }
 
@@ -496,8 +582,63 @@ impl Default for AnnotationConfig {
             mosaic: style(AnnotationTool::Mosaic),
             text: style(AnnotationTool::Text),
             step: style(AnnotationTool::Step),
+            toolbar_order: default_toolbar_order(),
+            toolbar_hidden: Vec::new(),
         }
     }
+}
+
+fn default_toolbar_order() -> Vec<AnnotationTool> {
+    AnnotationTool::ALL.to_vec()
+}
+
+fn normalize_toolbar_order(order: Vec<AnnotationTool>) -> Vec<AnnotationTool> {
+    let mut normalized = Vec::with_capacity(AnnotationTool::ALL.len());
+    for tool in order {
+        if !normalized.contains(&tool) {
+            normalized.push(tool);
+        }
+    }
+    for tool in AnnotationTool::ALL {
+        if !normalized.contains(&tool) {
+            normalized.push(tool);
+        }
+    }
+    normalized
+}
+
+fn normalize_toolbar_hidden(hidden: Vec<AnnotationTool>) -> Vec<AnnotationTool> {
+    let mut normalized = Vec::new();
+    for tool in hidden {
+        if !normalized.contains(&tool) {
+            normalized.push(tool);
+        }
+    }
+    normalized
+}
+
+fn deserialize_toolbar_order<'de, D>(deserializer: D) -> Result<Vec<AnnotationTool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<String>::deserialize(deserializer).unwrap_or_default();
+    let parsed: Vec<AnnotationTool> = raw
+        .iter()
+        .filter_map(|item| AnnotationTool::parse(item))
+        .collect();
+    Ok(normalize_toolbar_order(parsed))
+}
+
+fn deserialize_toolbar_hidden<'de, D>(deserializer: D) -> Result<Vec<AnnotationTool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<String>::deserialize(deserializer).unwrap_or_default();
+    let parsed: Vec<AnnotationTool> = raw
+        .iter()
+        .filter_map(|item| AnnotationTool::parse(item))
+        .collect();
+    Ok(normalize_toolbar_hidden(parsed))
 }
 
 /// Colors are stored as readable `#RRGGBB` strings rather than decimal RGB.
@@ -2326,5 +2467,48 @@ mod tests {
         assert_eq!(watermark.next_duplicate_name("Draft"), "Draft 2");
         // Trailing year numbers remain part of the base when no matching stem exists.
         assert_eq!(watermark.next_duplicate_name("Brand 2026"), "Brand 2026 2");
+    }
+
+    #[test]
+    fn annotation_toolbar_order_and_visibility_roundtrip_and_sanitize() {
+        let mut config = Config::default();
+        assert!(config.annotations.is_toolbar_default());
+        assert!(config.annotations.move_tool(AnnotationTool::Arrow, -1));
+        assert_eq!(config.annotations.toolbar_order[0], AnnotationTool::Arrow);
+        assert_eq!(config.annotations.toolbar_order[1], AnnotationTool::Rect);
+
+        config.annotations.set_tool_visible(AnnotationTool::Line, false);
+        config.annotations.set_tool_visible(AnnotationTool::Step, false);
+        assert!(!config.annotations.is_toolbar_default());
+        assert_eq!(
+            config.annotations.toolbar_overflow_tools(),
+            vec![AnnotationTool::Line, AnnotationTool::Step]
+        );
+        assert!(!config
+            .annotations
+            .toolbar_visible_tools()
+            .contains(&AnnotationTool::Line));
+
+        let encoded = toml::to_string_pretty(&config).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.annotations.toolbar_order, config.annotations.toolbar_order);
+        assert_eq!(decoded.annotations.toolbar_hidden, config.annotations.toolbar_hidden);
+
+        let dirty: Config = toml::from_str(
+            r#"
+[annotations]
+toolbar_order = ["step", "unknown_tool", "step", "arrow"]
+toolbar_hidden = ["mosaic", "bad_tool", "mosaic"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(dirty.annotations.toolbar_order.len(), AnnotationTool::ALL.len());
+        assert_eq!(dirty.annotations.toolbar_order[0], AnnotationTool::Step);
+        assert_eq!(dirty.annotations.toolbar_order[1], AnnotationTool::Arrow);
+        assert_eq!(dirty.annotations.toolbar_hidden, vec![AnnotationTool::Mosaic]);
+
+        let mut reset = decoded;
+        reset.annotations.reset_toolbar();
+        assert!(reset.annotations.is_toolbar_default());
     }
 }
