@@ -915,8 +915,10 @@ impl ImageEditorView {
         if self.annotations.selected().is_some() {
             return;
         }
-        let defaults = self.annotations.config().clone();
+        let mut defaults = self.annotations.config().clone();
         AppSettings::update(cx, |config| {
+            defaults.toolbar_order = config.annotations.toolbar_order.clone();
+            defaults.toolbar_hidden = config.annotations.toolbar_hidden.clone();
             config.annotations = defaults;
         });
     }
@@ -1705,6 +1707,7 @@ impl Render for ImageEditorView {
                                 capture_toolbar::append_annotation_tools(
                                     Toolbar::new("image-editor-tools").min_h_0().p_0(),
                                     "ed",
+                                    &AppSettings::get(cx).annotations,
                                     if self.crop_mode || self.pan_mode {
                                         None
                                     } else {

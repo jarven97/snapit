@@ -105,6 +105,18 @@ impl Tool {
         }
     }
 
+    pub fn from_key(tool: AnnotationTool) -> Self {
+        match tool {
+            AnnotationTool::Rect => Self::Rect,
+            AnnotationTool::Arrow => Self::Arrow,
+            AnnotationTool::Line => Self::Line,
+            AnnotationTool::Pen => Self::Pen,
+            AnnotationTool::Mosaic => Self::Mosaic,
+            AnnotationTool::Text => Self::Text,
+            AnnotationTool::Step => Self::Step,
+        }
+    }
+
     pub fn uses_color(self) -> bool {
         self.key().uses_color()
     }

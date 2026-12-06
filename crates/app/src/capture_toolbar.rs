@@ -9,13 +9,17 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     color_picker::{ColorPicker, ColorPickerState},
     h_flex,
+    popover::Popover,
     slider::{Slider, SliderState},
     toolbar::Toolbar,
+    v_flex,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, ParentElement as _, SharedString, Styled as _,
-    Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, SharedString, Styled as _, Window, canvas, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
+use snapit_store::AnnotationConfig;
 
 use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
 
@@ -145,11 +149,28 @@ pub fn toolbar_button(
         .disabled(disabled)
 }
 
-/// Appends the 7 annotation tools plus Undo and Clear onto `toolbar`.
+fn tool_spec(tool: Tool) -> &'static ToolDescriptor {
+    ANNOTATION_TOOLS
+        .iter()
+        .find(|spec| spec.tool == tool)
+        .unwrap_or(&ANNOTATION_TOOLS[0])
+}
+
+pub fn tool_icon(tool: Tool) -> LucideIcon {
+    tool_spec(tool).icon
+}
+
+pub fn tool_label(tool: Tool) -> String {
+    t!(tool_spec(tool).label_key).to_string()
+}
+
+/// Appends configured visible annotation tools, an optional "More tools"
+/// overflow dropdown, plus Undo and Clear onto `toolbar`.
 #[allow(clippy::too_many_arguments)]
 pub fn append_annotation_tools(
     mut toolbar: Toolbar,
     id_prefix: &'static str,
+    config: &AnnotationConfig,
     current: Option<Tool>,
     can_undo: bool,
     disabled: bool,
@@ -159,9 +180,10 @@ pub fn append_annotation_tools(
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Toolbar {
     let on_select = Rc::new(on_select);
-    for spec in ANNOTATION_TOOLS {
+    for key in config.toolbar_visible_tools() {
+        let tool = Tool::from_key(key);
+        let spec = tool_spec(tool);
         let on_select = on_select.clone();
-        let tool = spec.tool;
         let label = t!(spec.label_key).to_string();
         toolbar = toolbar.child(
             toolbar_button(
@@ -173,6 +195,58 @@ pub fn append_annotation_tools(
             )
             .on_click(move |event, window, cx| on_select(tool, event, window, cx)),
         );
+    }
+    let overflow: Vec<Tool> = config
+        .toolbar_overflow_tools()
+        .into_iter()
+        .map(Tool::from_key)
+        .collect();
+    if !overflow.is_empty() {
+        let overflow_active = current.is_some_and(|tool| overflow.contains(&tool));
+        let more_label = t!("overlay.tool.more").to_string();
+        let trigger = toolbar_button(
+            SharedString::from(format!("{id_prefix}-more-tools-btn")),
+            LucideIcon::ChevronDown,
+            more_label,
+            overflow_active,
+            disabled,
+        );
+        let on_select_more = on_select.clone();
+        let popover = Popover::new(SharedString::from(format!("{id_prefix}-more-tools")))
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let popover_entity = cx.entity().clone();
+                let mut list = v_flex()
+                    .gap_0p5()
+                    .min_w(px(136.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for &tool in &overflow {
+                    let spec = tool_spec(tool);
+                    let label = t!(spec.label_key).to_string();
+                    let on_select = on_select_more.clone();
+                    let popover_entity = popover_entity.clone();
+                    list = list.child(
+                        Button::new(SharedString::from(format!(
+                            "{id_prefix}-more-{}",
+                            spec.slug
+                        )))
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .icon(spec.icon)
+                        .label(label)
+                        .selected(current == Some(tool))
+                        .on_click(move |event, window, cx| {
+                            on_select(tool, event, window, cx);
+                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                        }),
+                    );
+                }
+                list
+            });
+        toolbar = toolbar.content(popover);
     }
     toolbar
         .content(toolbar_divider(theme))
