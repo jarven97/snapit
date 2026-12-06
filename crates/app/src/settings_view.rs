@@ -741,6 +741,10 @@ impl SettingsView {
                                                         .tooltip(move_up_tip.clone())
                                                         .disabled(ix == 0)
                                                         .on_click(move |_, _, cx| {
+                                                            log::debug!(
+                                                                "settings: move annotation tool {} up",
+                                                                key.as_str()
+                                                            );
                                                             AppSettings::update(cx, |config| {
                                                                 config.annotations.move_tool(key, -1);
                                                             });
@@ -756,6 +760,10 @@ impl SettingsView {
                                                         .tooltip(move_down_tip.clone())
                                                         .disabled(ix + 1 >= total)
                                                         .on_click(move |_, _, cx| {
+                                                            log::debug!(
+                                                                "settings: move annotation tool {} down",
+                                                                key.as_str()
+                                                            );
                                                             AppSettings::update(cx, |config| {
                                                                 config.annotations.move_tool(key, 1);
                                                             });
@@ -768,6 +776,10 @@ impl SettingsView {
                                                         .checked(visible)
                                                         .on_click(move |checked, _, cx| {
                                                             let checked = *checked;
+                                                            log::debug!(
+                                                                "settings: set annotation tool {} visible={checked}",
+                                                                key.as_str()
+                                                            );
                                                             AppSettings::update(cx, |config| {
                                                                 config
                                                                     .annotations
@@ -783,6 +795,7 @@ impl SettingsView {
                             .on_reset(
                                 |cx: &App| !AppSettings::get(cx).annotations.is_toolbar_default(),
                                 |_, cx: &mut App| {
+                                    log::info!("settings: reset annotation toolbar order and visibility");
                                     AppSettings::update(cx, |config| {
                                         config.annotations.reset_toolbar()
                                     })
