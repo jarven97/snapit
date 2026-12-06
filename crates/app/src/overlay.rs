@@ -380,6 +380,14 @@ impl OverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "windows")]
+        if let Some((x, y, width, height)) = session
+            .read(cx)
+            .frame(frame_ix)
+            .map(|frame| frame.monitor_physical_rect())
+        {
+            windows_window::place_fullscreen(window, x, y, width, height);
+        }
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscription = cx.observe(&session, |_, _, cx| cx.notify());
@@ -3331,6 +3339,49 @@ mod macos_window {
             );
             log::info!("constrain override installed on GPUIPanel");
         });
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_window {
+    use gpui_kit::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SetWindowLongPtrW, SetWindowPos, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME,
+    };
+
+    /// GPUI 在 Windows 上创建 `WindowKind::PopUp` 时使用 `dwStyle = 0`（`WS_OVERLAPPED`）
+    /// 并调用 `SetWindowPlacement`：`WS_OVERLAPPED` 带有非客户区边框，GPUI 的
+    /// `calculate_window_rect` 又把底边框高度均分并从 `rect.top` 扣除，叠加
+    /// `SetWindowPlacement` 按工作区（`rcWork`）避让任务栏的自动调整，会导致全屏冻结
+    /// 浮层整体向上偏移、冻结瞬间画面抖动。
+    /// 在首帧绘制前切为纯无边框 `WS_POPUP`，并用屏幕坐标系的 `SetWindowPos` 精确对齐
+    /// 到显示器物理像素矩形。
+    pub fn place_fullscreen(window: &mut Window, x: i32, y: i32, width: i32, height: i32) {
+        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
+        let frame_bits = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU;
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let borderless = (style & !(frame_bits as isize)) | (WS_POPUP as isize);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, borderless);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                width,
+                height,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            );
+        }
     }
 }
 
