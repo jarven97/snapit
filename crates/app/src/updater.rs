@@ -396,13 +396,25 @@ fn parse_manifest(text: &str) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// The usable archive for `key`: an http(s) URL and a well-formed checksum.
+fn is_allowed_update_url(url: &str, allow_http: bool) -> bool {
+    url.starts_with("https://") || (allow_http && url.starts_with("http://"))
+}
+
+/// The usable archive for `key`: an HTTPS URL (HTTP permitted only in debug
+/// builds for local test servers) and a well-formed checksum.
 fn select_asset(manifest: &Manifest, key: &str) -> Option<Asset> {
     let asset = manifest.assets.get(key)?;
     let checksum_ok =
         asset.sha256.len() == 64 && asset.sha256.chars().all(|c| c.is_ascii_hexdigit());
-    let url_ok = asset.url.starts_with("https://") || asset.url.starts_with("http://");
-    (checksum_ok && url_ok && asset.size > 0).then(|| asset.clone())
+    let url_ok = is_allowed_update_url(&asset.url, cfg!(debug_assertions));
+    if !checksum_ok || !url_ok || asset.size == 0 {
+        log::warn!(
+            "updater: rejected asset '{key}' (url_ok={url_ok}, checksum_ok={checksum_ok}, size={})",
+            asset.size
+        );
+        return None;
+    }
+    Some(asset.clone())
 }
 
 /// macOS installs by hand from a disk image; older manifests only carry the
@@ -503,17 +515,37 @@ mod http {
             self.state
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Release);
-            if let Ok(mut child) = self.state.child.lock()
-                && let Some(child) = child.as_mut()
-            {
+            let mut guard = self
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(child) = guard.as_mut() {
+                log::info!("updater: cancelling active download process");
                 let _ = child.kill();
+            }
+        }
+
+        pub(super) fn attach_child(&self, child: Child) {
+            let mut guard = self
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(mut previous) = guard.replace(child) {
+                let _ = previous.kill();
+                let _ = previous.wait();
+            }
+            if self.is_cancelled()
+                && let Some(active) = guard.as_mut()
+            {
+                let _ = active.kill();
             }
         }
     }
 
     /// A response body streamed from curl's stdout.
     pub struct Body {
-        child: Arc<Mutex<Option<Child>>>,
         stdout: ChildStdout,
         stderr: ChildStderr,
         received: u64,
@@ -558,7 +590,11 @@ mod http {
                 "--max-redirs",
                 "10",
             ])
-            .args(["--proto", "=http,https", "--proto-redir", "=http,https"])
+            .args(if cfg!(debug_assertions) {
+                ["--proto", "=http,https", "--proto-redir", "=http,https"]
+            } else {
+                ["--proto", "=https", "--proto-redir", "=https"]
+            })
             .arg("--connect-timeout")
             .arg(super::CONNECT_TIMEOUT.as_secs().to_string())
             .arg("--max-time")
@@ -576,14 +612,8 @@ mod http {
             .map_err(|err| io::Error::new(err.kind(), format!("curl: {err}")))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        let child = Arc::new(Mutex::new(Some(child)));
-        if cancel.is_cancelled()
-            && let Some(child) = child.lock().unwrap().as_mut()
-        {
-            let _ = child.kill();
-        }
+        cancel.attach_child(child);
         Ok(Body {
-            child: child.clone(),
             stdout,
             stderr,
             received: 0,
@@ -617,7 +647,14 @@ mod http {
             let mut stderr = String::new();
             let _ = self.stderr.read_to_string(&mut stderr);
             self.cancel.check()?;
-            let mut child = self.child.lock().unwrap().take().expect("curl child");
+            let mut child = self
+                .cancel
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                .ok_or_else(|| io::Error::other("curl process handle missing"))?;
             let status = child.wait()?;
             self.cancel.check()?;
             if status.success() {
@@ -632,9 +669,13 @@ mod http {
 
     impl Drop for Body {
         fn drop(&mut self) {
-            if let Ok(mut child) = self.child.lock()
-                && let Some(mut child) = child.take()
-            {
+            let mut guard = self
+                .cancel
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -670,8 +711,8 @@ mod http {
             let stdout = child.stdout.take().unwrap();
             let stderr = child.stderr.take().unwrap();
             let cancel = CancelToken::default();
+            cancel.attach_child(child);
             let mut body = Body {
-                child: Arc::new(Mutex::new(Some(child))),
                 stdout,
                 stderr,
                 received: 0,
@@ -691,6 +732,7 @@ mod http {
 }
 
 fn fetch_manifest(url: &str) -> Result<Manifest> {
+    log::info!("updater: fetching manifest from {url}");
     let cancel = http::CancelToken::default();
     let mut body = http::get(url, MANIFEST_TIMEOUT, MAX_MANIFEST_BYTES, &cancel)
         .localize("update.error.network")?;
@@ -725,12 +767,14 @@ fn verify(size: u64, sha256: &str, asset: &Asset) -> Result<()> {
 fn verify_values(size: u64, sha256: &str, expected_size: u64, expected_sha256: &str) -> Result<()> {
     if size != expected_size {
         let detail = format!("size {size}, expected {expected_size}");
+        log::warn!("updater: checksum verification failed ({detail})");
         return Err(UpdateError::new("update.error.checksum")
             .detail(detail)
             .into());
     }
     if !sha256.eq_ignore_ascii_case(expected_sha256) {
         let detail = format!("sha256 {sha256}, expected {expected_sha256}");
+        log::warn!("updater: checksum verification failed ({detail})");
         return Err(UpdateError::new("update.error.checksum")
             .detail(detail)
             .into());
@@ -801,6 +845,12 @@ fn download(
     cancel: &http::CancelToken,
 ) -> Result<()> {
     let mut created = false;
+    log::info!(
+        "updater: downloading {} ({} bytes) -> {}",
+        asset.url,
+        asset.size,
+        dest.display()
+    );
     let result = (|| -> Result<()> {
         check_cancel(cancel)?;
         let mut body = http::get(&asset.url, DOWNLOAD_TIMEOUT, asset.size, cancel)
@@ -846,6 +896,7 @@ fn download(
         drop(file);
         check_cancel(cancel)?;
         verify(size, &hex(&hasher.finalize()), asset)?;
+        log::info!("updater: verified download ({size} bytes) at {}", dest.display());
         check_cancel(cancel)
     })();
     if result.is_err() && created {
