@@ -971,13 +971,6 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn insert_scroll_annotation_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.insert_text(text);
-            cx.notify();
-        }
-    }
-
     pub fn backspace_scroll_annotation(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = self.scroll.as_mut() {
             active.annotations.backspace();
