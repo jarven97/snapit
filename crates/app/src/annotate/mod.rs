@@ -14,8 +14,7 @@ use gpui_kit::{
     point, px, rgb, size,
 };
 use snapit_capture::{
-    HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb, f16_bits_to_f32,
-    f32_to_f16_bits,
+    HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb,
 };
 pub use snapit_store::{ArrowPath, ArrowStyle};
 use snapit_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
@@ -3129,6 +3128,7 @@ fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool
 mod tests {
     use super::*;
     use image::Rgba;
+    use snapit_capture::{f16_bits_to_f32, f32_to_f16_bits};
 
     fn solid(width: u32, height: u32, color: [u8; 4]) -> RgbaImage {
         RgbaImage::from_pixel(width, height, Rgba(color))
