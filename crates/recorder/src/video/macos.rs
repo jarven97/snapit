@@ -222,6 +222,9 @@ impl Mp4Sink {
             // RGBA in, BGRA out: the encoder's native layout. Writing whole
             // pixels at once lets the compiler emit one 32-bit store instead of
             // four byte stores with a bounds check each.
+            // SAFETY: `base` is non-null, `_lock` holds the pixel buffer lock,
+            // `validate_bgra_rows` verified every row fits within `data_size`,
+            // and `[u8; 4]` has alignment 1.
             unsafe {
                 for y in 0..height as usize {
                     let (src, _) = frame.as_raw()
@@ -544,6 +547,9 @@ impl HdrMp4Sink {
                 .checked_mul(2)
                 .ok_or_else(|| anyhow!("10-bit row size overflow"))?;
             let data_size = CVPixelBufferGetDataSize(&buffer);
+            // SAFETY: `_lock` holds the pixel buffer lock; each plane's base,
+            // stride, height, and byte range are validated against `data_size`
+            // before constructing the mutable row slice.
             unsafe {
                 if CVPixelBufferGetPlaneCount(&buffer) != 2 {
                     bail!("the 10-bit pixel buffer does not have two planes");
@@ -706,6 +712,7 @@ impl FrameSink for HdrMp4Sink {
 /// A 10-bit 4:2:0 video-range buffer, the layout `hdr::convert` produces.
 fn planar_pixel_buffer(width: usize, height: usize) -> Result<CFRetained<CVPixelBuffer>> {
     let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+    // SAFETY: `raw` is a valid out-pointer receiving a +1 retained `CVPixelBuffer` on status 0.
     let status = unsafe {
         CVPixelBufferCreate(
             None,
@@ -720,6 +727,7 @@ fn planar_pixel_buffer(width: usize, height: usize) -> Result<CFRetained<CVPixel
         bail!("CVPixelBufferCreate failed with {status}");
     }
     let raw = NonNull::new(raw).ok_or_else(|| anyhow!("CVPixelBufferCreate returned null"))?;
+    // SAFETY: `CVPixelBufferCreate` succeeded and returned a +1 owned reference.
     Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
@@ -729,11 +737,13 @@ struct LockedPixelBuffer<'a> {
 
 impl Drop for LockedPixelBuffer<'_> {
     fn drop(&mut self) {
+        // SAFETY: Balances the matching `CVPixelBufferLockBaseAddress` call.
         unsafe { CVPixelBufferUnlockBaseAddress(self.buffer, CVPixelBufferLockFlags(0)) };
     }
 }
 
 fn lock_pixel_buffer(buffer: &CVPixelBuffer) -> Result<LockedPixelBuffer<'_>> {
+    // SAFETY: `buffer` is a live `CVPixelBuffer`; unlocked by `LockedPixelBuffer::drop`.
     if unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags(0)) } != 0 {
         bail!("failed to lock the pixel buffer");
     }
@@ -788,6 +798,7 @@ fn validate_plane_rows(
 fn pixel_buffer(frame: &RgbaImage) -> Result<CFRetained<CVPixelBuffer>> {
     let (width, height) = frame.dimensions();
     let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+    // SAFETY: `raw` is a valid out-pointer receiving a +1 retained `CVPixelBuffer` on status 0.
     let status = unsafe {
         CVPixelBufferCreate(
             None,
@@ -802,6 +813,7 @@ fn pixel_buffer(frame: &RgbaImage) -> Result<CFRetained<CVPixelBuffer>> {
         bail!("CVPixelBufferCreate failed with {status}");
     }
     let raw = NonNull::new(raw).ok_or_else(|| anyhow!("CVPixelBufferCreate returned null"))?;
+    // SAFETY: `CVPixelBufferCreate` succeeded and returned a +1 owned reference.
     Ok(unsafe { CFRetained::from_raw(raw) })
 }
 
@@ -842,6 +854,8 @@ fn error_description(error: &NSError) -> String {
 /// Borrow any object as `AnyObject` for the dictionary APIs. Every Objective-C
 /// object shares the layout of an opaque pointer, so the cast is a no-op.
 fn any<T: Message>(object: &T) -> &AnyObject {
+    // SAFETY: `T: Message` guarantees `T` is a valid Objective-C object layout
+    // compatible with `AnyObject` for the same lifetime.
     unsafe { &*(object as *const T as *const AnyObject) }
 }
 
