@@ -902,6 +902,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_arrow_style(
+        &mut self,
+        arrow_style: crate::annotate::ArrowStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_arrow_style(arrow_style);
+        cx.notify();
+    }
+
     pub fn persist_scroll_annotation_defaults(&self, cx: &mut Context<Self>) {
         if let Some(defaults) = self.scroll_annotations().map(Layer::config) {
             AppSettings::update(cx, |config| config.annotations = defaults.clone());

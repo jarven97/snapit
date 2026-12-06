@@ -6,10 +6,11 @@ mod history;
 mod paths;
 
 pub use config::{
-    AnnotationConfig, AnnotationStyle, AnnotationTool, CaptureConfig, Config, ConfigStore,
-    GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig, OcrConfig,
-    RecordingConfig, TextWatermarkConfig, ThemePreference, WatermarkConfig, WatermarkElement,
-    WatermarkKind, WatermarkPlacement, WatermarkPreset, WatermarkTarget, WatermarkTemplate,
+    AnnotationConfig, AnnotationStyle, AnnotationTool, ArrowStyle, CaptureConfig, Config,
+    ConfigStore, GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig,
+    OcrConfig, RecordingConfig, TextWatermarkConfig, ThemePreference, WatermarkConfig,
+    WatermarkElement, WatermarkKind, WatermarkPlacement, WatermarkPreset, WatermarkTarget,
+    WatermarkTemplate,
 };
 pub use history::{EntryKind, History, HistoryEntry, Limits, NewEntry};
 pub use paths::AppDirs;
