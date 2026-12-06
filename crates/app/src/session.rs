@@ -1943,11 +1943,6 @@ impl CaptureSession {
         cx.notify();
     }
 
-    pub fn annotation_insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.annotations.insert_text(text);
-        cx.notify();
-    }
-
     pub fn annotation_backspace(&mut self, cx: &mut Context<Self>) {
         self.annotations.backspace();
         cx.notify();

@@ -1403,6 +1403,7 @@ impl Layer {
         }
     }
 
+    #[cfg(test)]
     pub fn insert_text(&mut self, text: &str) {
         if !self.typing {
             return;
