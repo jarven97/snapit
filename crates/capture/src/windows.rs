@@ -49,32 +49,61 @@ pub(crate) fn clip_to_monitor(windows: &[WindowInfo], monitor: &MonitorInfo) -> 
 mod imp {
     use std::ffi::c_void;
 
-    use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRect};
+    use objc2_core_foundation::{
+        CFDictionary, CFGetTypeID, CFNumber, CFNumberType, CFString, CFType, CGRect,
+        ConcreteType as _,
+    };
     use objc2_core_graphics::{
         CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
     };
 
     use crate::{Region, windows::WindowInfo};
 
-    unsafe fn dict_value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
+    fn dict_value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
         let key = CFString::from_str(key);
+        // SAFETY: `dict` is a valid CFDictionary reference and `key` is a valid
+        // CFString alive for the duration of the lookup.
         let value = unsafe { dict.value((key.as_ref() as *const CFString).cast()) };
         (!value.is_null()).then_some(value)
     }
 
-    unsafe fn dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
-        let value = unsafe { dict_value(dict, key)? };
-        let number = unsafe { &*(value as *const CFNumber) };
+    fn dict_number<'a>(dict: &'a CFDictionary, key: &str) -> Option<&'a CFNumber> {
+        let value = dict_value(dict, key)?;
+        // SAFETY: `value` is a non-null CoreFoundation object borrowed from `dict`.
+        let cf_type = unsafe { &*(value as *const CFType) };
+        if CFGetTypeID(Some(cf_type)) != CFNumber::type_id() {
+            return None;
+        }
+        // SAFETY: `CFGetTypeID` confirmed `value` is a `CFNumber` borrowed from `dict`.
+        Some(unsafe { &*(value as *const CFNumber) })
+    }
+
+    fn dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
+        let number = dict_number(dict, key)?;
         let mut out = 0i32;
+        // SAFETY: `out` is a valid writable `i32` matching `CFNumberType::IntType`.
         unsafe { number.value(CFNumberType::IntType, (&mut out as *mut i32).cast()) }.then_some(out)
     }
 
-    unsafe fn dict_f64(dict: &CFDictionary, key: &str) -> Option<f64> {
-        let value = unsafe { dict_value(dict, key)? };
-        let number = unsafe { &*(value as *const CFNumber) };
+    fn dict_f64(dict: &CFDictionary, key: &str) -> Option<f64> {
+        let number = dict_number(dict, key)?;
         let mut out = 0f64;
+        // SAFETY: `out` is a valid writable `f64` matching `CFNumberType::Float64Type`.
         unsafe { number.value(CFNumberType::Float64Type, (&mut out as *mut f64).cast()) }
             .then_some(out)
+    }
+
+    fn as_cf_dict<'a>(ptr: *const c_void) -> Option<&'a CFDictionary> {
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: Caller guarantees `ptr` points to a live CoreFoundation object.
+        let cf_type = unsafe { &*(ptr as *const CFType) };
+        if CFGetTypeID(Some(cf_type)) != CFDictionary::type_id() {
+            return None;
+        }
+        // SAFETY: `CFGetTypeID` confirmed `ptr` is a `CFDictionary`.
+        Some(unsafe { &*(ptr as *const CFDictionary) })
     }
 
     pub fn all() -> Vec<WindowInfo> {
@@ -87,50 +116,48 @@ mod imp {
         };
         let mut windows = Vec::new();
         for index in 0..list.count() {
+            // SAFETY: `index` is strictly within `0..list.count()`.
             let entry = unsafe { list.value_at_index(index) };
-            if entry.is_null() {
+            let Some(dict) = as_cf_dict(entry) else {
+                continue;
+            };
+            // Invisible helpers and capture-excluded windows are not in the
+            // frozen frame, so selecting them would capture the wrong pixels.
+            if dict_f64(dict, "kCGWindowAlpha").unwrap_or(0.0) <= 0.0 {
                 continue;
             }
-            let dict = unsafe { &*(entry as *const CFDictionary) };
-            unsafe {
-                // Invisible helpers and capture-excluded windows are not in the
-                // frozen frame, so selecting them would capture the wrong pixels.
-                if dict_f64(dict, "kCGWindowAlpha").unwrap_or(0.0) <= 0.0 {
-                    continue;
-                }
-                // Only normal application windows. The menu bar, status items,
-                // the Dock, and Notification Center report their own layers; the
-                // last is a full-screen transparent window that would otherwise
-                // sit in front of every app and win the hit test with no
-                // selectable elements inside.
-                if dict_i32(dict, "kCGWindowLayer").unwrap_or(0) != 0 {
-                    continue;
-                }
-                if dict_i32(dict, "kCGWindowSharingState").unwrap_or(0) == 0 {
-                    continue;
-                }
-                let Some(bounds) = dict_value(dict, "kCGWindowBounds") else {
-                    continue;
-                };
-                let bounds = &*(bounds as *const CFDictionary);
-                let mut rect = CGRect::default();
-                if !CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) {
-                    continue;
-                }
-                if rect.size.width < 1.0 || rect.size.height < 1.0 {
-                    continue;
-                }
-                windows.push(WindowInfo::new(
-                    Region::new(
-                        rect.origin.x as f32,
-                        rect.origin.y as f32,
-                        rect.size.width as f32,
-                        rect.size.height as f32,
-                    ),
-                    dict_f64(dict, "kCGWindowNumber").unwrap_or(0.0) as u64,
-                    dict_f64(dict, "kCGWindowOwnerPID").unwrap_or(0.0) as u32,
-                ));
+            // Only normal application windows. The menu bar, status items,
+            // the Dock, and Notification Center report their own layers; the
+            // last is a full-screen transparent window that would otherwise
+            // sit in front of every app and win the hit test with no
+            // selectable elements inside.
+            if dict_i32(dict, "kCGWindowLayer").unwrap_or(0) != 0 {
+                continue;
             }
+            if dict_i32(dict, "kCGWindowSharingState").unwrap_or(0) == 0 {
+                continue;
+            }
+            let Some(bounds) = dict_value(dict, "kCGWindowBounds").and_then(as_cf_dict) else {
+                continue;
+            };
+            let mut rect = CGRect::default();
+            // SAFETY: `bounds` is a verified `CFDictionary` and `rect` is a valid out-pointer.
+            if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) } {
+                continue;
+            }
+            if rect.size.width < 1.0 || rect.size.height < 1.0 {
+                continue;
+            }
+            windows.push(WindowInfo::new(
+                Region::new(
+                    rect.origin.x as f32,
+                    rect.origin.y as f32,
+                    rect.size.width as f32,
+                    rect.size.height as f32,
+                ),
+                dict_f64(dict, "kCGWindowNumber").unwrap_or(0.0) as u64,
+                dict_f64(dict, "kCGWindowOwnerPID").unwrap_or(0.0) as u32,
+            ));
         }
         windows
     }
@@ -152,9 +179,10 @@ mod imp {
 
     use crate::{Region, windows::WindowInfo};
 
-    unsafe fn window_rect(hwnd: HWND) -> RECT {
+    fn window_rect(hwnd: HWND) -> RECT {
         let mut rect = RECT::default();
         // The DWM frame excludes the invisible resize/shadow border.
+        // SAFETY: `rect` is a valid writable `RECT` whose size matches `size_of::<RECT>()`.
         let dwm = unsafe {
             DwmGetWindowAttribute(
                 hwnd,
@@ -164,6 +192,7 @@ mod imp {
             )
         };
         if dwm.is_err() {
+            // SAFETY: `rect` is a valid writable out-pointer.
             unsafe {
                 let _ = GetWindowRect(hwnd, &mut rect);
             }
@@ -172,13 +201,20 @@ mod imp {
     }
 
     unsafe extern "system" fn enum_window(hwnd: HWND, state: LPARAM) -> BOOL {
+        if state.0 == 0 {
+            return TRUE;
+        }
+        // SAFETY: `all()` passes a live `&mut Vec<WindowInfo>` pointer in `LPARAM`
+        // and `EnumWindows` invokes this callback synchronously on the same thread.
         let windows = unsafe { &mut *(state.0 as *mut Vec<WindowInfo>) };
+        // SAFETY: Win32 window-query APIs tolerate any `HWND` provided by `EnumWindows`
+        // and all output buffers are valid stack allocations.
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return TRUE;
             }
             let mut class = [0u16; 64];
-            let len = GetClassNameW(hwnd, &mut class) as usize;
+            let len = (GetClassNameW(hwnd, &mut class).max(0) as usize).min(class.len());
             let class = String::from_utf16_lossy(&class[..len]);
             if matches!(class.as_str(), "Progman" | "WorkerW") {
                 return TRUE;
@@ -215,6 +251,8 @@ mod imp {
     pub fn all() -> Vec<WindowInfo> {
         // EnumWindows walks top-level windows front-to-back.
         let mut windows = Vec::new();
+        // SAFETY: `windows` stays alive and exclusively borrowed for the synchronous
+        // duration of `EnumWindows`.
         unsafe {
             let _ = EnumWindows(
                 Some(enum_window),
