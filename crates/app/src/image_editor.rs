@@ -1450,6 +1450,11 @@ impl ImageEditorView {
         if stroke.modifiers.control || stroke.modifiers.platform || stroke.modifiers.function {
             return;
         }
+        // Let printable keys and active IME composition flow to `EntityInputHandler`
+        // so macOS/Windows IME candidate windows receive them.
+        if self.annotations.marked_text_range().is_some() {
+            return;
+        }
         let handled = match stroke.key.as_str() {
             "backspace" | "delete" => {
                 self.annotations.backspace();
@@ -1463,17 +1468,7 @@ impl ImageEditorView {
                 self.annotations.cancel_draft();
                 true
             }
-            _ => {
-                if let Some(text) = stroke.key_char.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
-                {
-                    self.annotations.insert_text(text);
-                    true
-                } else {
-                    false
-                }
-            }
+            _ => false,
         };
         if handled {
             cx.notify();

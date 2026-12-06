@@ -37,6 +37,7 @@ use snapit_recorder::RecordFormat;
 use snapit_store::{AnnotationTool, WatermarkPreset, WatermarkTarget};
 
 const CONTEXT: &str = "SnapItOverlay";
+const TYPING_CONTEXT: &str = "SnapItOverlayTyping";
 
 /// Run after the window has presented a frame with its current content.
 pub(crate) fn after_presented_frame(
@@ -102,6 +103,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(crate::shortcut!("c"), CopySelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SaveSelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("z"), UndoAnnotations, Some(CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(TYPING_CONTEXT)),
+        KeyBinding::new("enter", ConfirmSelection, Some(TYPING_CONTEXT)),
+        KeyBinding::new(crate::shortcut!("z"), UndoAnnotations, Some(TYPING_CONTEXT)),
     ]);
 }
 
@@ -1254,6 +1258,16 @@ impl OverlayView {
                 }
                 return;
             }
+            // Printable characters and active IME composition must pass through
+            // to `EntityInputHandler` so the system IME candidate window works.
+            let composing = controller
+                .read(cx)
+                .scroll_annotations()
+                .and_then(Layer::marked_text_range)
+                .is_some();
+            if composing {
+                return;
+            }
             let handled = match stroke.key.as_str() {
                 "backspace" | "delete" => {
                     controller.update(cx, |controller, cx| {
@@ -1271,19 +1285,7 @@ impl OverlayView {
                     });
                     true
                 }
-                _ => {
-                    if let Some(text) = stroke.key_char.as_deref()
-                        && !text.is_empty()
-                        && text.chars().all(|ch| !ch.is_control())
-                    {
-                        controller.update(cx, |controller, cx| {
-                            controller.insert_scroll_annotation_text(text, cx)
-                        });
-                        true
-                    } else {
-                        false
-                    }
-                }
+                _ => false,
             };
             if handled {
                 cx.stop_propagation();
@@ -1321,25 +1323,24 @@ impl OverlayView {
         if stroke.modifiers.control || stroke.modifiers.platform || stroke.modifiers.function {
             return;
         }
+        // Let printable keys and active IME composition flow to `EntityInputHandler`
+        // so macOS/Windows IME candidate windows receive them.
+        if self
+            .session
+            .read(cx)
+            .annotations()
+            .marked_text_range()
+            .is_some()
+        {
+            return;
+        }
         let handled = match stroke.key.as_str() {
             "backspace" | "delete" => {
                 self.session
                     .update(cx, |session, cx| session.annotation_backspace(cx));
                 true
             }
-            "enter" | "escape" => false,
-            _ => {
-                if let Some(text) = stroke.key_char.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
-                {
-                    self.session
-                        .update(cx, |session, cx| session.annotation_insert(text, cx));
-                    true
-                } else {
-                    false
-                }
-            }
+            _ => false,
         };
         if handled {
             cx.stop_propagation();
@@ -2553,7 +2554,11 @@ impl OverlayView {
 
         div()
             .id("scroll-annotation-overlay")
-            .key_context(CONTEXT)
+            .key_context(if layer.is_typing() {
+                TYPING_CONTEXT
+            } else {
+                CONTEXT
+            })
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
@@ -2801,10 +2806,11 @@ impl Render for OverlayView {
 
         // Shift is the multi-select modifier: holding it collects regions and
         // releasing it finishes, like Xnip's multiple-window capture.
+        let typing = self.typing(cx);
         let collect_session = self.session.clone();
         div()
             .id("capture-overlay")
-            .key_context(CONTEXT)
+            .key_context(if typing { TYPING_CONTEXT } else { CONTEXT })
             .track_focus(&self.focus_handle)
             .on_modifiers_changed(move |event, _, cx| {
                 collect_session.update(cx, |session, cx| {
