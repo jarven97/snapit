@@ -3528,8 +3528,9 @@ fn estimate_shift(
                     })
             });
 
-            if cand0_sharp {
-                let (best_dy, best_score) = cand0_fine.unwrap();
+            if cand0_sharp
+                && let Some((best_dy, best_score)) = cand0_fine
+            {
                 let best_eff = best_score.effective_mad();
                 let mut conflict = false;
                 for &(other_c, other_coarse) in &narrow_cands[1..] {
@@ -3657,16 +3658,13 @@ fn estimate_shift(
             && near_ties.iter().any(|(dy, _)| (dy - best_dy).abs() >= 12)
             && let Some(prev_dy) = last_dy
         {
-            let chosen = near_ties
-                .iter()
-                .copied()
-                .min_by(|(dy_a, s_a), (dy_b, s_b)| {
-                    let cost_a = s_a.effective_mad() + ((*dy_a - prev_dy).abs() as f32) * 0.004;
-                    let cost_b = s_b.effective_mad() + ((*dy_b - prev_dy).abs() as f32) * 0.004;
-                    cost_a.total_cmp(&cost_b)
-                })
-                .unwrap();
-            return Ok(chosen.0);
+            if let Some(chosen) = near_ties.iter().copied().min_by(|(dy_a, s_a), (dy_b, s_b)| {
+                let cost_a = s_a.effective_mad() + ((*dy_a - prev_dy).abs() as f32) * 0.004;
+                let cost_b = s_b.effective_mad() + ((*dy_b - prev_dy).abs() as f32) * 0.004;
+                cost_a.total_cmp(&cost_b)
+            }) {
+                return Ok(chosen.0);
+            }
         }
 
         return Ok(best_dy);
