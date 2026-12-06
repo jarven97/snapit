@@ -67,6 +67,7 @@ impl RecordingBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::overlay::set_floating_window_level(window);
         exclude_from_capture(window);
         cx.bind_keys([
             // Esc throws the recording away; stopping is an explicit action

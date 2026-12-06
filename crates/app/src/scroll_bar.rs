@@ -446,6 +446,7 @@ impl ScrollBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::overlay::set_floating_window_level(window);
         exclude_from_capture(window);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -729,6 +730,7 @@ impl ScrollPreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::overlay::set_floating_window_level(window);
         exclude_from_capture(window);
         let _subscription = cx.observe(&controller, |_, _, cx| cx.notify());
         Self {
