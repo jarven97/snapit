@@ -2503,6 +2503,95 @@ fn paint_gpui_arrow(
     );
 }
 
+/// Precomputed arrow drawing primitives shared by both the live GPUI canvas
+/// renderer and the tiny-skia SDR/HDR exporter so both paths stay in exact
+/// geometric parity.
+enum ArrowRenderPlan {
+    Classic {
+        shaft: Vec<[f32; 2]>,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+    },
+    Tapered {
+        polygon: Vec<[f32; 2]>,
+    },
+    Open {
+        spine: Vec<[f32; 2]>,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+    },
+    Dashed {
+        segments: Vec<([f32; 2], [f32; 2])>,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+    },
+    Double {
+        shaft: Vec<[f32; 2]>,
+        end_tip: [f32; 2],
+        end_head: [[f32; 2]; 2],
+        start_tip: [f32; 2],
+        start_head: [[f32; 2]; 2],
+    },
+}
+
+fn build_arrow_render_plan(
+    from: [f32; 2],
+    bends: &[[f32; 2]],
+    to: [f32; 2],
+    arrow_style: ArrowStyle,
+    arrow_path: ArrowPath,
+    stroke_size: f32,
+) -> Option<ArrowRenderPlan> {
+    let spine = arrow_spine_points(from, bends, to, arrow_path);
+    let total_len = polyline_length(&spine);
+    if total_len < MIN_SPAN {
+        return None;
+    }
+    match arrow_style {
+        ArrowStyle::Classic => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+            Some(ArrowRenderPlan::Classic { shaft, tip, head })
+        }
+        ArrowStyle::Tapered => {
+            let polygon = tapered_spine_polygon(&spine, stroke_size)?;
+            Some(ArrowRenderPlan::Tapered { polygon })
+        }
+        ArrowStyle::Open => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            Some(ArrowRenderPlan::Open { spine, tip, head })
+        }
+        ArrowStyle::Dashed => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+            let dash = (stroke_size * 2.4).max(5.0);
+            let gap = (stroke_size * 1.7).max(4.0);
+            let segments = dashed_segments(&shaft, dash, gap);
+            Some(ArrowRenderPlan::Dashed {
+                segments,
+                tip,
+                head,
+            })
+        }
+        ArrowStyle::Double => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.45);
+            let (end_tip, end_head) = spine_end_head(&spine, head_len)?;
+            let (start_tip, start_head) = spine_start_head(&spine, head_len)?;
+            let shaft = trim_polyline(&spine, head_len * 0.55, head_len * 0.55);
+            Some(ArrowRenderPlan::Double {
+                shaft,
+                end_tip,
+                end_head,
+                start_tip,
+                start_head,
+            })
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_gpui_arrow_rgba(
     window: &mut Window,
@@ -2515,11 +2604,11 @@ fn paint_gpui_arrow_rgba(
     stroke_size: f32,
     color: gpui_kit::Rgba,
 ) {
-    let spine = arrow_spine_points(from, bends, to, arrow_path);
-    let total_len = polyline_length(&spine);
-    if total_len < MIN_SPAN {
+    let Some(plan) =
+        build_arrow_render_plan(from, bends, to, arrow_style, arrow_path, stroke_size)
+    else {
         return;
-    }
+    };
     let stroke_polyline = |window: &mut Window, pts: &[[f32; 2]]| {
         if pts.len() < 2 {
             return;
@@ -2543,23 +2632,15 @@ fn paint_gpui_arrow_rgba(
             window.paint_path(path, color);
         }
     };
-    match arrow_style {
-        ArrowStyle::Classic => {
-            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
-            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
-                return;
-            };
-            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+    match plan {
+        ArrowRenderPlan::Classic { shaft, tip, head } => {
             stroke_polyline(window, &shaft);
             fill_tri(window, tip, head);
         }
-        ArrowStyle::Tapered => {
-            let Some(poly) = tapered_spine_polygon(&spine, stroke_size) else {
-                return;
-            };
+        ArrowRenderPlan::Tapered { polygon } => {
             let mut fill_body = PathBuilder::fill();
-            fill_body.move_to(gpui_pt(origin, poly[0]));
-            for pt in &poly[1..] {
+            fill_body.move_to(gpui_pt(origin, polygon[0]));
+            for pt in &polygon[1..] {
                 fill_body.line_to(gpui_pt(origin, *pt));
             }
             fill_body.close();
@@ -2567,11 +2648,7 @@ fn paint_gpui_arrow_rgba(
                 window.paint_path(path, color);
             }
         }
-        ArrowStyle::Open => {
-            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
-            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
-                return;
-            };
+        ArrowRenderPlan::Open { spine, tip, head } => {
             stroke_polyline(window, &spine);
             let mut chevron = PathBuilder::stroke(px(stroke_size));
             chevron.move_to(gpui_pt(origin, head[0]));
@@ -2581,15 +2658,12 @@ fn paint_gpui_arrow_rgba(
                 window.paint_path(path, color);
             }
         }
-        ArrowStyle::Dashed => {
-            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
-            let Some((tip, head)) = spine_end_head(&spine, head_len) else {
-                return;
-            };
-            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
-            let dash = (stroke_size * 2.4).max(5.0);
-            let gap = (stroke_size * 1.7).max(4.0);
-            for (a, b) in dashed_segments(&shaft, dash, gap) {
+        ArrowRenderPlan::Dashed {
+            segments,
+            tip,
+            head,
+        } => {
+            for (a, b) in segments {
                 let mut seg = PathBuilder::stroke(px(stroke_size));
                 seg.move_to(gpui_pt(origin, a));
                 seg.line_to(gpui_pt(origin, b));
@@ -2599,15 +2673,13 @@ fn paint_gpui_arrow_rgba(
             }
             fill_tri(window, tip, head);
         }
-        ArrowStyle::Double => {
-            let head_len = arrow_head(stroke_size).min(total_len * 0.45);
-            let Some((end_tip, end_head)) = spine_end_head(&spine, head_len) else {
-                return;
-            };
-            let Some((start_tip, start_head)) = spine_start_head(&spine, head_len) else {
-                return;
-            };
-            let shaft = trim_polyline(&spine, head_len * 0.55, head_len * 0.55);
+        ArrowRenderPlan::Double {
+            shaft,
+            end_tip,
+            end_head,
+            start_tip,
+            start_head,
+        } => {
             stroke_polyline(window, &shaft);
             fill_tri(window, end_tip, end_head);
             fill_tri(window, start_tip, start_head);
@@ -5064,6 +5136,46 @@ mod tests {
         let before = hdr.as_bytes().to_vec();
         let baked_hdr = bake_hdr(hdr, layer.committed(), 1.0).unwrap();
         assert_ne!(baked_hdr.as_bytes(), before);
+    }
+
+    #[test]
+    fn arrow_render_plan_covers_all_styles_and_rejects_degenerate_spans() {
+        for path in ArrowPath::ALL {
+            for style in ArrowStyle::ALL {
+                assert!(
+                    build_arrow_render_plan([10.0, 10.0], &[], [10.5, 10.0], style, path, 4.0)
+                        .is_none(),
+                    "degenerate short span must yield None"
+                );
+                let plan = build_arrow_render_plan(
+                    [10.0, 20.0],
+                    &[[60.0, 10.0], [80.0, 70.0]],
+                    [140.0, 60.0],
+                    style,
+                    path,
+                    4.0,
+                )
+                .expect("valid arrow must produce a render plan");
+                match (style, plan) {
+                    (ArrowStyle::Classic, ArrowRenderPlan::Classic { shaft, .. }) => {
+                        assert!(shaft.len() >= 2);
+                    }
+                    (ArrowStyle::Tapered, ArrowRenderPlan::Tapered { polygon }) => {
+                        assert!(polygon.len() >= 7);
+                    }
+                    (ArrowStyle::Open, ArrowRenderPlan::Open { spine, .. }) => {
+                        assert!(spine.len() >= 2);
+                    }
+                    (ArrowStyle::Dashed, ArrowRenderPlan::Dashed { segments, .. }) => {
+                        assert!(!segments.is_empty());
+                    }
+                    (ArrowStyle::Double, ArrowRenderPlan::Double { shaft, .. }) => {
+                        assert!(shaft.len() >= 2);
+                    }
+                    _ => panic!("render plan variant mismatch for {style:?}"),
+                }
+            }
+        }
     }
 
     #[test]
