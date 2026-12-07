@@ -1085,7 +1085,8 @@ impl PaletteMap {
         let samples = quality_to_samples(quality);
         let mut rgba = spatial_sample(frame, samples);
         rgba.extend(spatial_sample_regions(frame, regions, samples));
-        let quant = NeuQuant::new(1, 256, &rgba);
+        let samplefac = quality_to_samplefac(quality);
+        let quant = NeuQuant::new(samplefac, 256, &rgba);
         let palette = quant.color_map_rgb();
         Self {
             quant,
@@ -1280,9 +1281,35 @@ fn dirty_rect(previous: &RgbaImage, current: &RgbaImage) -> Option<DirtyRect> {
 
 fn changed_span(before: &[u8], after: &[u8]) -> Option<(usize, usize)> {
     let pixels = before.len() / 4;
+    if pixels == 0 {
+        return None;
+    }
+    // Skip identical 8-pixel (32-byte) blocks from both edges before refining
+    // to the exact pixel, accelerating sparse UI updates.
+    let (b_blocks, _) = before.as_chunks::<32>();
+    let (a_blocks, _) = after.as_chunks::<32>();
+    let first_block = b_blocks
+        .iter()
+        .zip(a_blocks)
+        .position(|(lhs, rhs)| lhs != rhs);
+    let start_px = match first_block {
+        Some(block) => block * 8,
+        None => b_blocks.len() * 8,
+    };
     let different = |x: usize| before[x * 4..x * 4 + 4] != after[x * 4..x * 4 + 4];
-    let min = (0..pixels).find(|&x| different(x))?;
-    let max = (min + 1..pixels)
+    let min = (start_px..pixels).find(|&x| different(x))?;
+    let end_px = if before[b_blocks.len() * 32..] != after[a_blocks.len() * 32..] {
+        pixels
+    } else if let Some(last_block) = b_blocks
+        .iter()
+        .zip(a_blocks)
+        .rposition(|(lhs, rhs)| lhs != rhs)
+    {
+        ((last_block + 1) * 8).min(pixels)
+    } else {
+        min + 1
+    };
+    let max = (min + 1..end_px)
         .rev()
         .find(|&x| different(x))
         .unwrap_or(min);
@@ -1574,6 +1601,17 @@ fn duration_to_ticks(duration: Duration) -> u16 {
 /// (rare) retraining frames.
 fn quality_to_samples(quality: u8) -> usize {
     4_096 + quality as usize * 512
+}
+
+/// Map the 1-100 quality setting to NeuQuant's `samplefac` (1 = highest fidelity,
+/// larger = faster training).
+fn quality_to_samplefac(quality: u8) -> i32 {
+    match quality {
+        90..=u8::MAX => 1,
+        75..=89 => 2,
+        50..=74 => 4,
+        _ => 10,
+    }
 }
 
 /// A zero cap disables the automatic stop; otherwise the loop ends once the
