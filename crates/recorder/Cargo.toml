@@ -51,6 +51,7 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = [
     "CVBuffer",
     "CVImageBuffer",
     "CVPixelBuffer",
+    "CVPixelBufferPool",
     "CVReturn",
 ] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
