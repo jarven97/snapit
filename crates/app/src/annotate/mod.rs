@@ -679,19 +679,29 @@ impl Shape {
                     return false;
                 }
                 let head_cap = match arrow_style {
-                    ArrowStyle::Double => total_len * 0.45,
+                    ArrowStyle::Double | ArrowStyle::HollowDouble => total_len * 0.45,
                     _ => total_len * 0.8,
                 };
                 let head_len = match arrow_style {
                     ArrowStyle::Tapered => (arrow_head(style.size) * 1.15).min(head_cap),
+                    ArrowStyle::Barbed => (arrow_head(style.size) * 1.1).min(head_cap),
                     _ => arrow_head(style.size).min(head_cap),
                 };
                 let end_head = spine_end_head(&spine, head_len);
                 match arrow_style {
-                    ArrowStyle::Classic | ArrowStyle::Dashed | ArrowStyle::Tapered => {
-                        end_head.is_some_and(|(tip, head)| {
-                            point_in_triangle([x, y], tip, head[0], head[1])
-                        })
+                    ArrowStyle::Classic
+                    | ArrowStyle::Hollow
+                    | ArrowStyle::Barbed
+                    | ArrowStyle::Dashed
+                    | ArrowStyle::Tapered => end_head.is_some_and(|(tip, head)| {
+                        point_in_triangle([x, y], tip, head[0], head[1])
+                    }),
+                    ArrowStyle::Dot => {
+                        let r = dot_anchor_radius(style.size) + HIT_SLACK;
+                        length(spine[0], [x, y]) <= r
+                            || end_head.is_some_and(|(tip, head)| {
+                                point_in_triangle([x, y], tip, head[0], head[1])
+                            })
                     }
                     ArrowStyle::Open => {
                         let slack = style.size / 2.0 + HIT_SLACK;
@@ -700,7 +710,7 @@ impl Shape {
                                 || point_to_segment(x, y, tip, head[1]) <= slack
                         })
                     }
-                    ArrowStyle::Double => {
+                    ArrowStyle::Double | ArrowStyle::HollowDouble => {
                         end_head.is_some_and(|(tip, head)| {
                             point_in_triangle([x, y], tip, head[0], head[1])
                         }) || spine_start_head(&spine, head_len).is_some_and(|(tip, head)| {
@@ -2263,10 +2273,24 @@ fn paint_gpui_arrow_rgba(
             window.paint_path(path, color);
         }
     };
+    let stroke_tri = |window: &mut Window, tip: [f32; 2], head: [[f32; 2]; 2]| {
+        let mut tri = PathBuilder::stroke(px(stroke_size));
+        tri.move_to(gpui_pt(origin, tip));
+        tri.line_to(gpui_pt(origin, head[0]));
+        tri.line_to(gpui_pt(origin, head[1]));
+        tri.close();
+        if let Ok(path) = tri.build() {
+            window.paint_path(path, color);
+        }
+    };
     match plan {
         ArrowRenderPlan::Classic { shaft, tip, head } => {
             stroke_polyline(window, &shaft);
             fill_tri(window, tip, head);
+        }
+        ArrowRenderPlan::Hollow { shaft, tip, head } => {
+            stroke_polyline(window, &shaft);
+            stroke_tri(window, tip, head);
         }
         ArrowRenderPlan::Tapered { polygon } => {
             let mut fill_body = PathBuilder::fill();
@@ -2276,6 +2300,23 @@ fn paint_gpui_arrow_rgba(
             }
             fill_body.close();
             if let Ok(path) = fill_body.build() {
+                window.paint_path(path, color);
+            }
+        }
+        ArrowRenderPlan::Barbed {
+            shaft,
+            tip,
+            head,
+            notch,
+        } => {
+            stroke_polyline(window, &shaft);
+            let mut barbed = PathBuilder::fill();
+            barbed.move_to(gpui_pt(origin, tip));
+            barbed.line_to(gpui_pt(origin, head[0]));
+            barbed.line_to(gpui_pt(origin, notch));
+            barbed.line_to(gpui_pt(origin, head[1]));
+            barbed.close();
+            if let Ok(path) = barbed.build() {
                 window.paint_path(path, color);
             }
         }
@@ -2304,6 +2345,25 @@ fn paint_gpui_arrow_rgba(
             }
             fill_tri(window, tip, head);
         }
+        ArrowRenderPlan::Dot {
+            shaft,
+            dot,
+            dot_radius,
+            tip,
+            head,
+        } => {
+            stroke_polyline(window, &shaft);
+            let center = gpui_pt(origin, dot);
+            let r = px(dot_radius);
+            window.paint_quad(
+                fill(
+                    Bounds::new(point(center.x - r, center.y - r), size(r * 2., r * 2.)),
+                    color,
+                )
+                .corner_radii(r),
+            );
+            fill_tri(window, tip, head);
+        }
         ArrowRenderPlan::Double {
             shaft,
             end_tip,
@@ -2314,6 +2374,17 @@ fn paint_gpui_arrow_rgba(
             stroke_polyline(window, &shaft);
             fill_tri(window, end_tip, end_head);
             fill_tri(window, start_tip, start_head);
+        }
+        ArrowRenderPlan::HollowDouble {
+            shaft,
+            end_tip,
+            end_head,
+            start_tip,
+            start_head,
+        } => {
+            stroke_polyline(window, &shaft);
+            stroke_tri(window, end_tip, end_head);
+            stroke_tri(window, start_tip, start_head);
         }
     }
 }
@@ -2648,10 +2719,24 @@ fn stroke_arrow(
             pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         }
     };
+    let stroke_tri = |pixmap: &mut Pixmap, tip: [f32; 2], head: [[f32; 2]; 2]| {
+        let mut tri = SkiaPath::new();
+        tri.move_to(tip[0] * scale, tip[1] * scale);
+        tri.line_to(head[0][0] * scale, head[0][1] * scale);
+        tri.line_to(head[1][0] * scale, head[1][1] * scale);
+        tri.close();
+        if let Some(path) = tri.finish() {
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    };
     match plan {
         ArrowRenderPlan::Classic { shaft, tip, head } => {
             stroke_polyline(pixmap, &shaft);
             fill_tri(pixmap, tip, head);
+        }
+        ArrowRenderPlan::Hollow { shaft, tip, head } => {
+            stroke_polyline(pixmap, &shaft);
+            stroke_tri(pixmap, tip, head);
         }
         ArrowRenderPlan::Tapered { polygon } => {
             let mut path = SkiaPath::new();
@@ -2661,6 +2746,23 @@ fn stroke_arrow(
             }
             path.close();
             if let Some(path) = path.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        ArrowRenderPlan::Barbed {
+            shaft,
+            tip,
+            head,
+            notch,
+        } => {
+            stroke_polyline(pixmap, &shaft);
+            let mut barbed = SkiaPath::new();
+            barbed.move_to(tip[0] * scale, tip[1] * scale);
+            barbed.line_to(head[0][0] * scale, head[0][1] * scale);
+            barbed.line_to(notch[0] * scale, notch[1] * scale);
+            barbed.line_to(head[1][0] * scale, head[1][1] * scale);
+            barbed.close();
+            if let Some(path) = barbed.finish() {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
             }
         }
@@ -2689,6 +2791,21 @@ fn stroke_arrow(
             }
             fill_tri(pixmap, tip, head);
         }
+        ArrowRenderPlan::Dot {
+            shaft,
+            dot,
+            dot_radius,
+            tip,
+            head,
+        } => {
+            stroke_polyline(pixmap, &shaft);
+            if let Some(circle) =
+                SkiaPath::from_circle(dot[0] * scale, dot[1] * scale, dot_radius * scale)
+            {
+                pixmap.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            fill_tri(pixmap, tip, head);
+        }
         ArrowRenderPlan::Double {
             shaft,
             end_tip,
@@ -2699,6 +2816,17 @@ fn stroke_arrow(
             stroke_polyline(pixmap, &shaft);
             fill_tri(pixmap, end_tip, end_head);
             fill_tri(pixmap, start_tip, start_head);
+        }
+        ArrowRenderPlan::HollowDouble {
+            shaft,
+            end_tip,
+            end_head,
+            start_tip,
+            start_head,
+        } => {
+            stroke_polyline(pixmap, &shaft);
+            stroke_tri(pixmap, end_tip, end_head);
+            stroke_tri(pixmap, start_tip, start_head);
         }
     }
 }
