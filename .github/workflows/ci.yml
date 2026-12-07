@@ -15,10 +15,16 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_MIN_STACK: "16777216"
+  SNAPIT_UPDATE_REPO: ${{ github.repository }}
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    name: Test and clippy (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -29,15 +35,19 @@ jobs:
         with:
           submodules: recursive
 
-      # Installs the toolchain pinned in rust-toolchain.toml (1.99.1).
-      - name: Toolchain
+      - name: Install pinned Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install
-          rustup component add clippy
+          channel="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          echo "rust-toolchain.toml channel=$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup component add clippy --toolchain "$channel"
           rustc --version
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: snapit
+          cache-on-failure: true
 
       - name: Test
         run: cargo test --locked --workspace
@@ -48,4 +58,82 @@ jobs:
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --no-deps --locked --workspace --all-targets -- -D warnings
+
+  packaging:
+    name: Validate release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Validate shell syntax
+        run: |
+          for script in scripts/*.sh; do bash -n "$script"; done
+
+      - name: Validate and test release scripts
+        run: |
+          fake_dir="$(mktemp -d)"
+          trap 'rm -rf "$fake_dir"' EXIT
+          export PYTHONPYCACHEPREFIX="$fake_dir/pycache"
+          python3 -m py_compile scripts/*.py
+          python3 scripts/test-release-rollback.py
+
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' '{"packages":[{"name":"snapit","version":"9.8.7-beta.1"}]}'
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            version="$(PATH="$fake_dir:$PATH" "$script" --version)"
+            [[ "$version" == "9.8.7-beta.1" ]] || { echo "bad version from $script: $version" >&2; exit 1; }
+          done
+
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          exit 42
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
+              echo "$script silently accepted failed cargo metadata" >&2
+              exit 1
+            fi
+          done
+
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' '{"packages":[]}'
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
+              echo "$script silently accepted a missing package version" >&2
+              exit 1
+            fi
+          done
+
+          mkdir "$fake_dir/assets"
+          for asset in \
+            SnapIt-9.8.7-beta.1-macos-aarch64.zip \
+            SnapIt-9.8.7-beta.1-macos-aarch64.dmg \
+            SnapIt-9.8.7-beta.1-macos-x86_64.zip \
+            SnapIt-9.8.7-beta.1-macos-x86_64.dmg \
+            SnapIt-9.8.7-beta.1-windows-x86_64-setup.exe \
+            SnapIt-9.8.7-beta.1-windows-aarch64-setup.exe; do
+            printf 'release asset\n' > "$fake_dir/assets/$asset"
+          done
+          python3 scripts/release-manifest.py --dir "$fake_dir/assets" \
+            --version 9.8.7-beta.1 --repo owner/repo >/dev/null
+          python3 - "$fake_dir/assets/latest.json" <<'PY'
+          import json, sys
+          expected = {
+              "macos-aarch64", "macos-aarch64-dmg",
+              "macos-x86_64", "macos-x86_64-dmg",
+              "windows-x86_64", "windows-aarch64",
+          }
+          assets = json.load(open(sys.argv[1], encoding="utf-8"))["assets"]
+          if set(assets) != expected:
+              raise SystemExit(f"bad release asset keys: {sorted(assets)}")
+          PY
