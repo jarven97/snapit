@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     fs,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -294,8 +295,10 @@ impl WatermarkSpec {
         };
         let started = std::time::Instant::now();
         let stamp = self.compose_stamp(scale)?;
+        let (stamp_w, stamp_h) = stamp.image.dimensions();
+        let base = Arc::new(stamp.image);
         let layer = layout_tiles(
-            &stamp.image,
+            &base,
             width,
             height,
             scale,
@@ -309,10 +312,8 @@ impl WatermarkSpec {
             height,
         )?;
         log::info!(
-            "watermark raster: canvas={width}x{height}, scale={scale:.3}, design_scale={design_scale:.3}, elements={}, tile={}x{}, tiles={}, {:.2} ms",
+            "watermark raster: canvas={width}x{height}, scale={scale:.3}, design_scale={design_scale:.3}, elements={}, tile={stamp_w}x{stamp_h}, tiles={}, {:.2} ms",
             self.elements.len(),
-            stamp.image.width(),
-            stamp.image.height(),
             layer.tiles.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
@@ -338,8 +339,9 @@ impl WatermarkSpec {
             1.0
         };
         let stamp = self.compose_stamp(scale)?;
+        let base = Arc::new(stamp.image);
         layout_tiles(
-            &stamp.image,
+            &base,
             width,
             height,
             scale,
@@ -376,7 +378,33 @@ impl PixelRect {
 #[derive(Clone, Debug)]
 pub struct RasterTile {
     pub bounds: PixelRect,
-    pub pixels: Vec<[u8; 4]>,
+    /// Shared backing RGBA stamp so tiled watermarks reuse one allocation
+    /// instead of duplicating pixels per tile.
+    pub image: Arc<RgbaImage>,
+    pub src_x: u32,
+    pub src_y: u32,
+}
+
+impl RasterTile {
+    pub fn from_image(bounds: PixelRect, image: Arc<RgbaImage>) -> Self {
+        Self {
+            bounds,
+            image,
+            src_x: 0,
+            src_y: 0,
+        }
+    }
+
+    pub fn row_pixels(&self, row: u32) -> &[[u8; 4]] {
+        let width = self.image.width() as usize;
+        let start = ((self.src_y + row) as usize * width + self.src_x as usize) * 4;
+        let len = self.bounds.width as usize * 4;
+        self.image.as_raw()[start..start + len].as_chunks::<4>().0
+    }
+
+    pub fn pixels(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
+        (0..self.bounds.height).flat_map(|row| self.row_pixels(row).iter().copied())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -387,6 +415,29 @@ pub struct RasterLayer {
 impl RasterLayer {
     pub fn is_empty(&self) -> bool {
         self.tiles.is_empty()
+    }
+
+    /// Union bounding box of every tile in this layer.
+    pub fn bounding_box(&self) -> Option<PixelRect> {
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for tile in &self.tiles {
+            if tile.bounds.width == 0 || tile.bounds.height == 0 {
+                continue;
+            }
+            min_x = min_x.min(tile.bounds.x);
+            min_y = min_y.min(tile.bounds.y);
+            max_x = max_x.max(tile.bounds.right());
+            max_y = max_y.max(tile.bounds.bottom());
+        }
+        (min_x < max_x && min_y < max_y).then_some(PixelRect {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        })
     }
 
     pub fn apply_sdr(self: &Arc<Self>, image: Arc<RgbaImage>) -> Arc<RgbaImage> {
@@ -404,14 +455,33 @@ impl RasterLayer {
     }
 
     pub fn apply_sdr_mut(&self, image: &mut RgbaImage) {
-        let stride = image.width() as usize * 4;
+        self.apply_sdr_mut_offset(image, 0, 0);
+    }
+
+    /// Blend tiles onto `image` whose top-left sits at `(offset_x, offset_y)`
+    /// in the layer's coordinate space.
+    pub fn apply_sdr_mut_offset(&self, image: &mut RgbaImage, offset_x: u32, offset_y: u32) {
+        let canvas_w = image.width();
+        let canvas_h = image.height();
+        let stride = canvas_w as usize * 4;
         let raw = image.as_mut();
         for tile in &self.tiles {
-            for row in 0..tile.bounds.height as usize {
-                let start = (tile.bounds.y as usize + row) * stride + tile.bounds.x as usize * 4;
-                let dst = &mut raw[start..start + tile.bounds.width as usize * 4];
-                let src =
-                    &tile.pixels[row * tile.bounds.width as usize..][..tile.bounds.width as usize];
+            let dst_x0 = tile.bounds.x.saturating_sub(offset_x);
+            let dst_y0 = tile.bounds.y.saturating_sub(offset_y);
+            if dst_x0 >= canvas_w || dst_y0 >= canvas_h {
+                continue;
+            }
+            let skip_x = offset_x.saturating_sub(tile.bounds.x);
+            let skip_y = offset_y.saturating_sub(tile.bounds.y);
+            if skip_x >= tile.bounds.width || skip_y >= tile.bounds.height {
+                continue;
+            }
+            let copy_w = (tile.bounds.width - skip_x).min(canvas_w - dst_x0) as usize;
+            let copy_h = (tile.bounds.height - skip_y).min(canvas_h - dst_y0);
+            for row in 0..copy_h {
+                let start = (dst_y0 + row) as usize * stride + dst_x0 as usize * 4;
+                let dst = &mut raw[start..start + copy_w * 4];
+                let src = &tile.row_pixels(skip_y + row)[skip_x as usize..][..copy_w];
                 for (dst, src) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
                     blend_straight_rgba_pixel(dst, *src);
                 }
@@ -454,13 +524,7 @@ impl RasterLayer {
 
     fn blend_hdr_raw(&self, raw: &mut [u8], width: u32, white_scale: f32) {
         for tile in &self.tiles {
-            blend_hdr_pixels_raw(
-                raw,
-                width,
-                white_scale,
-                tile.bounds,
-                tile.pixels.iter().copied(),
-            );
+            blend_hdr_pixels_raw(raw, width, white_scale, tile.bounds, tile.pixels());
         }
     }
 
@@ -539,6 +603,7 @@ fn blend_hdr_pixels_raw<I>(
             }
         }
     }
+    let linear = srgb_to_linear_table();
     for row in 0..visible_height {
         for _ in 0..left_skip {
             if pixels.next().is_none() {
@@ -555,6 +620,7 @@ fn blend_hdr_pixels_raw<I>(
                     raw,
                     image_width,
                     white_scale,
+                    linear,
                     x + col as u32,
                     y + row as u32,
                     src,
@@ -570,10 +636,12 @@ fn blend_hdr_pixels_raw<I>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn blend_hdr_pixel(
     raw: &mut [u8],
     image_width: u32,
     white_scale: f32,
+    linear: &[f32; 256],
     x: u32,
     y: u32,
     src: [u8; 4],
@@ -582,7 +650,6 @@ fn blend_hdr_pixel(
     let start = (y as usize * image_width as usize + x as usize) * 6;
     let alpha = alpha as f32 / 255.0;
     let inverse = 1.0 - alpha;
-    let linear = srgb_to_linear_table();
     for channel in 0..3 {
         let at = start + channel * 2;
         let old = f16_bits_to_f32(u16::from_le_bytes([raw[at], raw[at + 1]]));
@@ -798,16 +865,12 @@ fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaIma
         scale.is_finite() && scale > 0.0,
         "watermark text scale must be finite and positive"
     );
-    let fonts = if text.bold {
-        bold_font_chain()
-    } else {
-        font_chain()
-    };
+    let normalized = text.content.replace("\r\n", "\n").replace('\r', "\n");
+    let fonts = resolve_fonts_for_text(text.bold, &normalized);
     ensure!(
         !fonts.is_empty(),
         "no system font is available for the watermark"
     );
-    let normalized = text.content.replace("\r\n", "\n").replace('\r', "\n");
     let font_size = (text.font_size.max(1.0) * scale).clamp(1.0, 512.0);
     let mut runs = Vec::new();
     let mut current_font = 0usize;
@@ -825,9 +888,10 @@ fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaIma
                 "watermark font chain lacks U+{:04X}; using a visible replacement",
                 character as u32
             );
-            if font_index_for(fonts, replacement) != current_font && !current.is_empty() {
+            let replacement_idx = font_index_for(&fonts, replacement);
+            if replacement_idx != current_font && !current.is_empty() {
                 runs.push((current_font, std::mem::take(&mut current)));
-                current_font = font_index_for(fonts, replacement);
+                current_font = replacement_idx;
             }
             current.push(replacement);
             continue;
@@ -846,7 +910,7 @@ fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaIma
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
     layout.reset(&LayoutSettings::default());
     for (font_index, run) in &runs {
-        layout.append(fonts, &TextStyle::new(run, font_size, *font_index));
+        layout.append(&fonts, &TextStyle::new(run, font_size, *font_index));
     }
     let glyphs = layout.glyphs();
     ensure!(!glyphs.is_empty(), "watermark text produced no glyphs");
@@ -1080,21 +1144,40 @@ fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaIma
 
 fn dilate_mask(mask: &[u8], width: usize, height: usize, radius: f32) -> Vec<u8> {
     let r = radius.ceil() as i32;
-    let mut offsets = Vec::new();
+    let mut offsets: Vec<(i32, i32, u16)> = Vec::new();
     for dy in -r..=r {
         for dx in -r..=r {
             let dist = ((dx * dx + dy * dy) as f32).sqrt();
             let weight = (radius + 0.5 - dist).clamp(0.0, 1.0);
             if weight > 0.01 {
-                offsets.push((dx, dy, weight));
+                let fixed = if weight >= 0.999 {
+                    256u16
+                } else {
+                    (weight * 256.0).round() as u16
+                };
+                offsets.push((dx, dy, fixed));
             }
         }
     }
     let mut out = vec![0u8; mask.len()];
     for y in 0..height {
+        let row = y * width;
         for x in 0..width {
-            let val = mask[y * width + x];
+            let val = mask[row + x];
             if val == 0 {
+                continue;
+            }
+            if val == 255
+                && x > 0
+                && x + 1 < width
+                && y > 0
+                && y + 1 < height
+                && mask[row + x - 1] == 255
+                && mask[row + x + 1] == 255
+                && mask[row - width + x] == 255
+                && mask[row + width + x] == 255
+            {
+                out[row + x] = 255;
                 continue;
             }
             for &(dx, dy, weight) in &offsets {
@@ -1102,12 +1185,14 @@ fn dilate_mask(mask: &[u8], width: usize, height: usize, radius: f32) -> Vec<u8>
                 let ny = y as i32 + dy;
                 if nx >= 0 && ny >= 0 && (nx as usize) < width && (ny as usize) < height {
                     let dst_idx = ny as usize * width + nx as usize;
-                    let candidate = if weight >= 0.999 {
+                    let candidate = if weight == 256 {
                         val
                     } else {
-                        (f32::from(val) * weight).round() as u8
+                        ((u32::from(val) * u32::from(weight) + 128) >> 8) as u8
                     };
-                    out[dst_idx] = out[dst_idx].max(candidate);
+                    if candidate > out[dst_idx] {
+                        out[dst_idx] = candidate;
+                    }
                 }
             }
         }
@@ -1115,6 +1200,7 @@ fn dilate_mask(mask: &[u8], width: usize, height: usize, radius: f32) -> Vec<u8>
     out
 }
 
+/// O(W * H) sliding-window separable box blur with edge clamping.
 fn box_blur_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
     if radius == 0 || width == 0 || height == 0 {
         return mask.to_vec();
@@ -1122,123 +1208,161 @@ fn box_blur_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec
     let mut horiz = vec![0u16; mask.len()];
     let r = radius as i32;
     let window = (2 * radius + 1) as u32;
+    let max_x = width as i32 - 1;
     for y in 0..height {
-        let row = y * width;
-        for x in 0..width {
-            let mut sum = 0u32;
-            for dx in -r..=r {
-                let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as usize;
-                sum += u32::from(mask[row + sx]);
-            }
-            horiz[row + x] = (sum / window) as u16;
+        let row = &mask[y * width..(y + 1) * width];
+        let dst_row = &mut horiz[y * width..(y + 1) * width];
+        let mut sum = 0u32;
+        for dx in -r..=r {
+            sum += u32::from(row[dx.clamp(0, max_x) as usize]);
+        }
+        dst_row[0] = (sum / window) as u16;
+        for (x, slot) in dst_row.iter_mut().enumerate().skip(1) {
+            let remove = (x as i32 - 1 - r).clamp(0, max_x) as usize;
+            let add = (x as i32 + r).clamp(0, max_x) as usize;
+            sum = sum + u32::from(row[add]) - u32::from(row[remove]);
+            *slot = (sum / window) as u16;
         }
     }
     let mut out = vec![0u8; mask.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = 0u32;
-            for dy in -r..=r {
-                let sy = (y as i32 + dy).clamp(0, height as i32 - 1) as usize;
-                sum += u32::from(horiz[sy * width + x]);
-            }
+    let max_y = height as i32 - 1;
+    for x in 0..width {
+        let mut sum = 0u32;
+        for dy in -r..=r {
+            sum += u32::from(horiz[dy.clamp(0, max_y) as usize * width + x]);
+        }
+        out[x] = (sum / window).min(255) as u8;
+        for y in 1..height {
+            let remove = (y as i32 - 1 - r).clamp(0, max_y) as usize;
+            let add = (y as i32 + r).clamp(0, max_y) as usize;
+            sum = sum + u32::from(horiz[add * width + x]) - u32::from(horiz[remove * width + x]);
             out[y * width + x] = (sum / window).min(255) as u8;
         }
     }
     out
 }
 
-fn bold_font_chain() -> &'static Vec<Font> {
-    static BOLD_FONTS: OnceLock<Vec<Font>> = OnceLock::new();
-    BOLD_FONTS.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        let paths = [
+fn regular_font_paths() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        ]
+    }
+}
+
+fn bold_font_paths() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
             "/System/Library/Fonts/STHeiti Medium.ttc",
             "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "/System/Library/Fonts/PingFang.ttc",
             "/System/Library/Fonts/Helvetica.ttc",
-        ];
-        #[cfg(target_os = "windows")]
-        let paths = [
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[
             r"C:\Windows\Fonts\msyhbd.ttc",
             r"C:\Windows\Fonts\simhei.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
-        ];
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let paths = [
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
-        ];
-        let loaded = load_fonts_from_paths(&paths);
-        if loaded.is_empty() {
-            font_chain().clone()
-        } else {
-            loaded
-        }
-    })
+        ]
+    }
 }
 
-fn load_fonts_from_paths(paths: &[&str]) -> Vec<Font> {
-    let mut fonts = Vec::new();
-    for path in paths {
-        match fs::read(path) {
-            Ok(bytes) => match Font::from_bytes(bytes, fontdue::FontSettings::default()) {
-                Ok(font) => {
-                    log::debug!("watermark font loaded: {path}");
-                    fonts.push(font);
-                }
-                Err(err) => log::warn!("watermark font {path} is invalid: {err}"),
-            },
-            Err(err) => log::debug!("watermark font {path} unavailable: {err}"),
+/// Load a system font once and share it across regular and bold chains so huge
+/// CJK `.ttc` collections are never duplicated in resident memory.
+type FontCacheMap = HashMap<&'static str, Option<Arc<Font>>>;
+
+fn load_font_cached(path: &'static str) -> Option<Arc<Font>> {
+    static CACHE: OnceLock<Mutex<FontCacheMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(path)
+    {
+        return entry.clone();
+    }
+    let loaded = match fs::read(path) {
+        Ok(bytes) => match Font::from_bytes(bytes, fontdue::FontSettings::default()) {
+            Ok(font) => {
+                log::debug!("watermark font loaded: {path}");
+                Some(Arc::new(font))
+            }
+            Err(err) => {
+                log::warn!("watermark font {path} is invalid: {err}");
+                None
+            }
+        },
+        Err(err) => {
+            log::debug!("watermark font {path} unavailable: {err}");
+            None
+        }
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.entry(path).or_insert_with(|| loaded.clone());
+    }
+    loaded
+}
+
+/// Lazily assemble only the fonts needed to cover `text`. In the common case
+/// only the primary system font is read from disk; fallback fonts are loaded
+/// only when a character is missing.
+fn resolve_fonts_for_text(bold: bool, text: &str) -> Vec<Arc<Font>> {
+    let primary_paths = if bold { bold_font_paths() } else { regular_font_paths() };
+    let fallback_paths = if bold { regular_font_paths() } else { &[] };
+    let mut fonts: Vec<Arc<Font>> = Vec::new();
+    let all_covered = |loaded: &[Arc<Font>]| -> bool {
+        !loaded.is_empty()
+            && text.chars().all(|ch| {
+                ch.is_whitespace() || loaded.iter().any(|font| font.has_glyph(ch))
+            })
+    };
+    for &path in primary_paths.iter().chain(fallback_paths.iter()) {
+        if all_covered(&fonts) {
+            break;
+        }
+        if let Some(font) = load_font_cached(path)
+            && !fonts.iter().any(|existing| Arc::ptr_eq(existing, &font))
+        {
+            fonts.push(font);
         }
     }
     fonts
 }
 
-fn font_index_for(fonts: &[Font], character: char) -> usize {
+fn font_index_for(fonts: &[Arc<Font>], character: char) -> usize {
     fonts
         .iter()
         .position(|font| font.has_glyph(character) || character.is_whitespace())
         .unwrap_or(0)
-}
-
-fn font_chain() -> &'static Vec<Font> {
-    static FONTS: OnceLock<Vec<Font>> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        let paths = [
-            "/System/Library/Fonts/PingFang.ttc",
-            "/System/Library/Fonts/STHeiti Medium.ttc",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-        ];
-        #[cfg(target_os = "windows")]
-        let paths = [
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\simhei.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-        ];
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let paths = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        ];
-        let mut fonts = Vec::new();
-        for path in paths {
-            match fs::read(path) {
-                Ok(bytes) => match Font::from_bytes(bytes, fontdue::FontSettings::default()) {
-                    Ok(font) => {
-                        log::debug!("watermark font loaded: {path}");
-                        fonts.push(font);
-                    }
-                    Err(err) => log::warn!("watermark font {path} is invalid: {err}"),
-                },
-                Err(err) => log::debug!("watermark font {path} unavailable: {err}"),
-            }
-        }
-        fonts
-    })
 }
 
 fn rotate_rgba(image: &RgbaImage, degrees: f32) -> Result<RgbaImage> {
@@ -1306,7 +1430,7 @@ fn rotate_rgba_with_offset(image: &RgbaImage, degrees: f32) -> Result<(RgbaImage
 
 #[allow(clippy::too_many_arguments)]
 fn layout_tiles(
-    base: &RgbaImage,
+    base: &Arc<RgbaImage>,
     canvas_width: u32,
     canvas_height: u32,
     scale: f32,
@@ -1434,7 +1558,7 @@ fn layout_tiles(
 }
 
 fn clip_tile(
-    base: &RgbaImage,
+    base: &Arc<RgbaImage>,
     x: i64,
     y: i64,
     canvas_width: u32,
@@ -1452,42 +1576,33 @@ fn clip_tile(
     if right <= left || bottom <= top {
         return None;
     }
-    let source_x = (left as i64 - x) as u32;
-    let source_y = (top as i64 - y) as u32;
-    let width = right - left;
-    let height = bottom - top;
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    for row in 0..height {
-        let start = ((source_y + row) as usize * base.width() as usize + source_x as usize) * 4;
-        pixels.extend_from_slice(&base.as_raw()[start..start + width as usize * 4]);
-    }
     Some(RasterTile {
         bounds: PixelRect {
             x: left,
             y: top - range_start,
-            width,
-            height,
+            width: right - left,
+            height: bottom - top,
         },
-        pixels: pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
-            .collect(),
+        image: Arc::clone(base),
+        src_x: (left as i64 - x) as u32,
+        src_y: (top as i64 - y) as u32,
     })
 }
 
-fn srgb_to_linear_table() -> [f32; 256] {
-    let mut table = [0.0; 256];
-    for (value, slot) in table.iter_mut().enumerate() {
-        let value = value as f32 / 255.0;
-        *slot = if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        };
-    }
-    table
+fn srgb_to_linear_table() -> &'static [f32; 256] {
+    static TABLE: OnceLock<[f32; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0.0; 256];
+        for (value, slot) in table.iter_mut().enumerate() {
+            let value = value as f32 / 255.0;
+            *slot = if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            };
+        }
+        table
+    })
 }
 
 pub fn f16_bits_to_f32(bits: u16) -> f32 {
@@ -1630,11 +1745,10 @@ mod tests {
         };
         let layer = spec.rasterize(320, 120, 1.0).unwrap();
         assert_eq!(layer.tiles.len(), 1);
-        assert!(layer.tiles[0].pixels.iter().any(|pixel| pixel[3] == 255));
+        assert!(layer.tiles[0].pixels().any(|pixel| pixel[3] == 255));
         assert!(
             layer.tiles[0]
-                .pixels
-                .iter()
+                .pixels()
                 .any(|pixel| pixel[3] > 0 && pixel[..3] == [250, 204, 21])
         );
     }
@@ -1669,9 +1783,8 @@ mod tests {
                 .rasterize_rows(width, height, start, rows, scale)
                 .unwrap();
             for tile in &layer.tiles {
-                for row in 0..tile.bounds.height as usize {
-                    let source = row * tile.bounds.width as usize;
-                    let target_y = tile.bounds.y + row as u32;
+                for row in 0..tile.bounds.height {
+                    let target_y = tile.bounds.y + row;
                     let target = (target_y * width + tile.bounds.x) as usize;
                     for (dst, src) in strip
                         .as_mut()
@@ -1680,7 +1793,7 @@ mod tests {
                         .iter_mut()
                         .skip(target)
                         .take(tile.bounds.width as usize)
-                        .zip(&tile.pixels[source..source + tile.bounds.width as usize])
+                        .zip(tile.row_pixels(row))
                     {
                         blend_straight_rgba_pixel(dst, *src);
                     }
@@ -1762,7 +1875,7 @@ mod tests {
 
     #[test]
     fn row_rasterization_counts_an_oversized_base_in_each_column() {
-        let base = RgbaImage::new(1, 5_000);
+        let base = Arc::new(RgbaImage::new(1, 5_000));
         let error = layout_tiles(
             &base,
             5_000,
@@ -1970,7 +2083,7 @@ mod tests {
 
     #[test]
     fn placement_margins_and_clipping_are_pixel_exact() {
-        let base = RgbaImage::from_raw(2, 2, vec![255; 16]).unwrap();
+        let base = Arc::new(RgbaImage::from_raw(2, 2, vec![255; 16]).unwrap());
         let layer = layout_tiles(
             &base,
             10,
@@ -1996,7 +2109,7 @@ mod tests {
                 height: 2
             }
         );
-        let oversized = RgbaImage::new(20, 20);
+        let oversized = Arc::new(RgbaImage::new(20, 20));
         let layer = layout_tiles(
             &oversized,
             10,
@@ -2025,7 +2138,7 @@ mod tests {
 
     #[test]
     fn tiling_respects_spacing() {
-        let base = RgbaImage::from_raw(2, 2, vec![255; 16]).unwrap();
+        let base = Arc::new(RgbaImage::from_raw(2, 2, vec![255; 16]).unwrap());
         let layer = layout_tiles(
             &base,
             8,
@@ -2042,6 +2155,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layer.tiles.len(), 4);
+        assert!(layer.tiles.iter().all(|tile| Arc::ptr_eq(&tile.image, &base)));
+        assert_eq!(
+            layer.bounding_box(),
+            Some(PixelRect {
+                x: 0,
+                y: 0,
+                width: 6,
+                height: 5,
+            })
+        );
         assert_eq!(
             layer.tiles[3].bounds,
             PixelRect {
@@ -2059,6 +2182,7 @@ mod tests {
         for pixel in tile.pixels_mut() {
             pixel[3] = 128;
         }
+        let tile = Arc::new(tile);
         let layer = layout_tiles(
             &tile,
             1,
@@ -2081,7 +2205,7 @@ mod tests {
 
     #[test]
     fn translucent_watermarks_keep_straight_alpha_on_transparent_pixels() {
-        let tile = RgbaImage::from_raw(1, 1, vec![200, 100, 50, 128]).unwrap();
+        let tile = Arc::new(RgbaImage::from_raw(1, 1, vec![200, 100, 50, 128]).unwrap());
         let layer = layout_tiles(
             &tile,
             1,
@@ -2108,7 +2232,7 @@ mod tests {
 
     #[test]
     fn an_oversized_tiled_watermark_is_clipped_instead_of_rejected() {
-        let base = RgbaImage::from_pixel(20, 20, image::Rgba([10, 20, 30, 255]));
+        let base = Arc::new(RgbaImage::from_pixel(20, 20, image::Rgba([10, 20, 30, 255])));
         let layer = layout_tiles(
             &base,
             10,
@@ -2147,6 +2271,7 @@ mod tests {
         let image = HdrImage::new(2, 2, raw, 80.0).with_sdr_white(200.0);
         let mut base = RgbaImage::new(1, 1);
         base.put_pixel(0, 0, image::Rgba([255, 255, 255, 128]));
+        let base = Arc::new(base);
         let layer = layout_tiles(
             &base,
             2,
