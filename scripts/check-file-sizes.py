@@ -29,7 +29,6 @@ LEGACY_CAPS: dict[str, int] = {
     "crates/app/src/annotate/mod.rs": 1786,
     "crates/app/src/updater/mod.rs": 1708,
     "crates/app/src/annotate/tests.rs": 1631,
-    "crates/recorder/src/lib.rs": 1576,
 }
 
 
