@@ -16,6 +16,7 @@ mod edit;
 mod mosaic;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
 mod paint;
+mod paint_arrow;
 mod raster;
 mod raster_text;
 mod shape;
@@ -23,9 +24,8 @@ mod shape;
 mod tests;
 
 pub use paint::draft_text_bounds_for_range;
-pub(crate) use paint::{
-    paint_arrow_path_preview, paint_arrow_style_preview, paint_layer, paint_layer_zoomed_clipped,
-};
+pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped};
+pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
 use edit::utf16_range_to_byte;
 use shape::{MAX_HANDLES, aabb, length, scaled_aabb};
