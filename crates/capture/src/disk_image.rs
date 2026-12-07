@@ -416,6 +416,8 @@ impl DiskImage {
             let mut encoder = png::Encoder::new(writer, self.width, self.height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            encoder.set_filter(png::Filter::Sub);
             let mut writer = encoder
                 .write_header()
                 .context("failed to write PNG header")?;

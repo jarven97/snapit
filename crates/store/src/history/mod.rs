@@ -308,9 +308,25 @@ impl NewEntry {
             ((tw as f32 * scale).round() as u32).max(1),
             ((th as f32 * scale).round() as u32).max(1),
         );
-        thumb
-            .save_with_format(dir.join(thumbnail), image::ImageFormat::Png)
+        {
+            use image::ImageEncoder as _;
+            let thumb_path = dir.join(thumbnail);
+            let file = std::fs::File::create(&thumb_path)
+                .with_context(|| format!("failed to write {thumbnail}"))?;
+            let writer = std::io::BufWriter::new(file);
+            image::codecs::png::PngEncoder::new_with_quality(
+                writer,
+                image::codecs::png::CompressionType::Fast,
+                image::codecs::png::FilterType::Sub,
+            )
+            .write_image(
+                thumb.as_raw(),
+                thumb.width(),
+                thumb.height(),
+                image::ExtendedColorType::Rgba8,
+            )
             .with_context(|| format!("failed to write {thumbnail}"))?;
+        }
         let bytes = file_size(&reservation.path()) + file_size(&dir.join(thumbnail));
         reservation.finished = true;
         Ok(Self(HistoryEntry {
