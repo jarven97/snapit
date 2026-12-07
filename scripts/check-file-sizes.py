@@ -21,7 +21,6 @@ LEGACY_CAPS: dict[str, int] = {
     "crates/capture/src/lib.rs": 1092,
     "crates/app/src/pin.rs": 1031,
     "crates/store/src/config/tests.rs": 1007,
-    "crates/store/src/config/mod.rs": 914,
     "crates/recorder/src/tests.rs": 897,
     "crates/recorder/src/video/mp4_colour.rs": 853,
 }
