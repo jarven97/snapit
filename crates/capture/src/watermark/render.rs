@@ -119,12 +119,26 @@ pub(super) fn render_image(image: &ImageWatermark, scale: f32, opacity: f32) -> 
     let (source_width, source_height) = image.image.dimensions();
     let (target_width, target_height) =
         fit_image_dimensions(source_width, source_height, image.width, scale)?;
-    let mut rendered = imageops::resize(
-        &*image.image,
-        target_width,
-        target_height,
-        imageops::FilterType::Lanczos3,
-    );
+    let mut rendered = if source_width > target_width.saturating_mul(2)
+        && source_height > target_height.saturating_mul(2)
+    {
+        // Pre-downscale oversized logo assets with a fast Triangle pass to 2x target
+        // before final Lanczos3 sharpening, avoiding huge convolution kernels on 4K images.
+        let pre = imageops::resize(
+            &*image.image,
+            target_width.saturating_mul(2),
+            target_height.saturating_mul(2),
+            imageops::FilterType::Triangle,
+        );
+        imageops::resize(&pre, target_width, target_height, imageops::FilterType::Lanczos3)
+    } else {
+        imageops::resize(
+            &*image.image,
+            target_width,
+            target_height,
+            imageops::FilterType::Lanczos3,
+        )
+    };
     let opacity = opacity.clamp(0.0, 1.0);
     let corner_percent = if image.corner_radius.is_finite() {
         image.corner_radius.clamp(0.0, 50.0)
