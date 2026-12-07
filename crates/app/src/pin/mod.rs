@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use gpui_kit::component::{
     ActiveTheme as _, native_menu::NativeMenu, scroll::ScrollableElement as _,
 };
@@ -28,7 +28,9 @@ use snapit_capture::{DiskImage, ImageSource};
 
 use crate::controller::{Captured, Controller};
 use crate::export::{ExportComposition, ExportResult};
-use crate::session;
+
+mod tiles;
+use tiles::*;
 
 const CONTEXT: &str = "SnapItPin";
 const ZOOM_RANGE: (f32, f32) = (0.1, 5.0);
@@ -36,146 +38,6 @@ const MIN_OPACITY: f32 = 0.2;
 /// Pins opened away from their selection start at most this share of the display.
 const MAX_INITIAL_SHARE: f32 = 0.6;
 const MIN_SIDE: f32 = 24.;
-const TILE_OVERSCAN: usize = 1;
-const TILE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TILE_ROWS: u32 = 2048;
-const MAX_TILE_ATTEMPTS: u8 = 3;
-
-#[derive(Clone, Copy)]
-struct PinTile {
-    id: usize,
-    y: u32,
-    height: u32,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct TileFailure {
-    revision: u64,
-    error: String,
-    attempts: u8,
-}
-
-#[derive(Default)]
-struct TileLoadState {
-    failures: HashMap<usize, TileFailure>,
-}
-
-impl TileLoadState {
-    fn can_attempt(&self, tile_id: usize, revision: u64) -> bool {
-        self.failures.get(&tile_id).is_none_or(|failure| {
-            failure.revision != revision || failure.attempts < MAX_TILE_ATTEMPTS
-        })
-    }
-
-    fn fail(&mut self, tile_id: usize, revision: u64, error: String) {
-        let failure = self.failures.entry(tile_id).or_insert_with(|| TileFailure {
-            revision,
-            error: String::new(),
-            attempts: 0,
-        });
-        if failure.revision == revision {
-            failure.attempts = failure.attempts.saturating_add(1);
-        } else {
-            failure.revision = revision;
-            failure.attempts = 1;
-        }
-        failure.error = error;
-    }
-
-    fn loaded(&mut self, tile_id: usize) {
-        self.failures.remove(&tile_id);
-    }
-
-    fn retry(&mut self, tile_id: usize) -> bool {
-        self.failures.remove(&tile_id).is_some()
-    }
-
-    fn retain(&mut self, visible: &Range<usize>) {
-        self.failures.retain(|tile_id, _| visible.contains(tile_id));
-    }
-
-    fn error(&self, tile_id: usize, revision: u64) -> Option<&str> {
-        self.failures
-            .get(&tile_id)
-            .filter(|failure| failure.revision == revision && failure.attempts >= MAX_TILE_ATTEMPTS)
-            .map(|failure| failure.error.as_str())
-    }
-}
-
-fn tile_rows(width: u32) -> Result<u32> {
-    ensure!(width > 0, "pin tile width is zero");
-    let row_bytes = (width as usize)
-        .checked_mul(4)
-        .context("pin tile row is too large")?;
-    ensure!(
-        row_bytes <= TILE_BYTES,
-        "pin tile row is {:.2} MiB, exceeding the {:.0} MiB tile budget",
-        row_bytes as f64 / (1024.0 * 1024.0),
-        TILE_BYTES as f64 / (1024.0 * 1024.0)
-    );
-    Ok((TILE_BYTES / row_bytes.max(1)).clamp(1, MAX_TILE_ROWS as usize) as u32)
-}
-
-fn describe_pin_tiles(width: u32, height: u32) -> Result<Vec<PinTile>> {
-    if width == 0 || height == 0 {
-        return Ok(Vec::new());
-    }
-    let rows = tile_rows(width)?;
-    let count = height.div_ceil(rows) as usize;
-    Ok((0..count)
-        .map(|id| {
-            let y = id as u32 * rows;
-            PinTile {
-                id,
-                y,
-                height: rows.min(height - y),
-            }
-        })
-        .collect())
-}
-
-fn build_pin_tile(image: &ImageSource, tile: PinTile) -> Result<Arc<RenderImage>> {
-    let rows = image.read_rows(tile.y, tile.height)?;
-    Ok(session::render_image(&rows))
-}
-
-fn visible_tile_range(
-    image_width: u32,
-    image_height: u32,
-    scale: f32,
-    zoom: f32,
-    visible: Range<f32>,
-    overscan: usize,
-) -> Range<usize> {
-    if image_width == 0
-        || image_height == 0
-        || !scale.is_finite()
-        || scale <= 0.0
-        || !zoom.is_finite()
-        || zoom <= 0.0
-    {
-        return 0..0;
-    }
-    let display_height = image_height as f32 / scale * zoom;
-    let start = visible.start.clamp(0.0, display_height) * scale / zoom;
-    let end = visible.end.clamp(0.0, display_height) * scale / zoom;
-    if !start.is_finite() || !end.is_finite() || end <= start {
-        return 0..0;
-    }
-
-    let rows = match tile_rows(image_width) {
-        Ok(rows) => rows as usize,
-        Err(_) => return 0..0,
-    };
-    let count = image_height.div_ceil(rows as u32) as usize;
-    let first = (start.floor() as usize / rows).min(count);
-    let end = (end.ceil() as usize).div_ceil(rows).min(count);
-    first.saturating_sub(overscan)..end.saturating_add(overscan).min(count)
-}
-
-fn retain_visible_tiles(cache: &mut HashMap<usize, Arc<RenderImage>>, visible: &Range<usize>) {
-    cache.retain(|tile_id, _| visible.contains(tile_id));
-}
 
 actions!(
     snapit_pin,
@@ -921,111 +783,6 @@ impl Render for PinView {
     }
 }
 
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pin_tiles_split_long_images_at_the_byte_budget() {
-        for width in [1, 512, 1024, 2048, 4096] {
-            let rows = tile_rows(width).unwrap();
-            assert!((1..=MAX_TILE_ROWS).contains(&rows));
-            assert!(rows as usize * width as usize * 4 <= TILE_BYTES);
-        }
-
-        let tiles = describe_pin_tiles(4096, 2300).unwrap();
-        let heights: Vec<u32> = tiles.iter().map(|tile| tile.height).collect();
-        assert_eq!(heights, vec![1024, 1024, 252]);
-        assert_eq!(tiles[1].y, 1024);
-        assert!(describe_pin_tiles(0, 2300).unwrap().is_empty());
-        assert!(describe_pin_tiles(4096, 0).unwrap().is_empty());
-    }
-
-    #[test]
-    fn ultrawide_pin_tiles_stay_within_read_and_tile_budgets() {
-        for width in [65_536, 65_537, 100_000, 1_000_000, TILE_BYTES as u32 / 4] {
-            let rows = tile_rows(width).unwrap();
-            if width > 65_536 {
-                assert!(rows < 256);
-            }
-            let tiles = describe_pin_tiles(width, 1025).unwrap();
-            let mut next_y = 0;
-            for tile in tiles {
-                assert_eq!(tile.y, next_y);
-                assert!(tile.height > 0);
-                let bytes = tile.height as usize * width as usize * 4;
-                assert!(bytes <= TILE_BYTES);
-                assert!(bytes <= 64 * 1024 * 1024);
-                next_y += tile.height;
-            }
-            assert_eq!(next_y, 1025);
-        }
-
-        let too_wide = TILE_BYTES as u32 / 4 + 1;
-        let error = tile_rows(too_wide).unwrap_err();
-        assert!(error.to_string().contains("tile budget"));
-        assert!(describe_pin_tiles(too_wide, 1).is_err());
-        assert!(visible_tile_range(too_wide, 1, 1.0, 1.0, 0.0..1.0, 0).is_empty());
-    }
-
-    #[test]
-    fn pin_tile_failures_are_bounded_and_revision_scoped() {
-        let mut loads = TileLoadState::default();
-        for attempt in 1..=MAX_TILE_ATTEMPTS {
-            assert!(loads.can_attempt(4, 7));
-            loads.fail(4, 7, format!("failure {attempt}"));
-        }
-        assert!(!loads.can_attempt(4, 7));
-        assert_eq!(loads.error(4, 7), Some("failure 3"));
-        assert!(loads.error(4, 8).is_none());
-        assert!(loads.can_attempt(4, 8));
-
-        loads.fail(4, 8, "new revision".to_string());
-        let failure = loads.failures.get(&4).unwrap();
-        assert_eq!(failure.revision, 8);
-        assert_eq!(failure.attempts, 1);
-        assert!(loads.retry(4));
-        assert!(!loads.retry(4));
-        assert!(loads.can_attempt(4, 8));
-
-        loads.fail(4, 8, "transient".to_string());
-        loads.loaded(4);
-        assert!(loads.error(4, 8).is_none());
-        loads.fail(9, 8, "offscreen".to_string());
-        loads.retain(&(1..3));
-        assert!(!loads.failures.contains_key(&9));
-    }
-
-    #[test]
-    fn visible_pin_tiles_include_overscan_and_clamp_to_content() {
-        assert_eq!(
-            visible_tile_range(4096, 5000, 1.0, 1.0, 1024.0..2049.0, 1),
-            0..4
-        );
-        assert_eq!(
-            visible_tile_range(4096, 5000, 2.0, 0.5, -100.0..10000.0, 0),
-            0..5
-        );
-        assert_eq!(
-            visible_tile_range(4096, 5000, 1.0, 1.0, 100.0..100.0, 1),
-            0..0
-        );
-    }
-
-    #[test]
-    fn pin_cache_drops_tiles_outside_the_visible_range() {
-        let mut cache = HashMap::new();
-        for id in 0..5 {
-            cache.insert(
-                id,
-                Arc::new(RenderImage::new(vec![image::Frame::new(
-                    image::RgbaImage::new(1, 1),
-                )])),
-            );
-        }
-        retain_visible_tiles(&mut cache, &(1..3));
-        let mut ids: Vec<_> = cache.keys().copied().collect();
-        ids.sort_unstable();
-        assert_eq!(ids, vec![1, 2]);
-    }
-}
+mod tests;
