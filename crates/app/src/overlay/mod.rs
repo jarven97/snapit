@@ -41,14 +41,14 @@ use snapit_store::{
     AnnotationTool, ToolbarItem, ToolbarSlot, WatermarkPreset, WatermarkTarget,
 };
 
-mod platform_window;
-#[cfg(test)]
 mod input;
 mod paint;
+mod platform_window;
 mod render;
 mod render_scroll;
-mod toolbar;
+#[cfg(test)]
 mod tests;
+mod toolbar;
 
 #[cfg(target_os = "macos")]
 use platform_window::{control_key_held, macos_window};
