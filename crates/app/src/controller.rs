@@ -2690,37 +2690,31 @@ impl Controller {
         cx.notify();
 
         // Keep the recording bar open with an "encoding…" label. The GIF flush
-        // can take seconds; join it on a dedicated OS thread and poll so neither
-        // the GPUI main thread nor the async background pool is blocked. Do not
-        // open a modal save dialog afterwards (tray-only / no parent window
-        // hangs on macOS).
+        // can take seconds; run it on a dedicated OS thread and signal via a
+        // oneshot channel so neither the GPUI main thread nor the async
+        // background pool is blocked, with zero polling overhead. Do not open
+        // a modal save dialog afterwards (tray-only / no parent window hangs on
+        // macOS).
         cx.spawn(async move |this, cx| {
-            let handle = match std::thread::Builder::new()
+            let (tx, rx) = futures::channel::oneshot::channel();
+            if let Err(err) = std::thread::Builder::new()
                 .name("snapit-gif-encode".into())
-                .spawn(move || recorder.stop())
+                .spawn(move || {
+                    let _ = tx.send(recorder.stop());
+                })
             {
-                Ok(handle) => handle,
-                Err(err) => {
-                    std::fs::remove_file(&part).ok();
-                    this.update(cx, |this, cx| {
-                        this.finish_recording_ui(cx);
-                        this.fail(
-                            t!("controller.record_stop_failed", error = err).to_string(),
-                            cx,
-                        );
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            // 4 ms, not 16: this timer is the only delay between the encoder
-            // finishing and the clipboard being filled.
-            while !handle.is_finished() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(4))
-                    .await;
+                std::fs::remove_file(&part).ok();
+                this.update(cx, |this, cx| {
+                    this.finish_recording_ui(cx);
+                    this.fail(
+                        t!("controller.record_stop_failed", error = err).to_string(),
+                        cx,
+                    );
+                })
+                .ok();
+                return;
             }
-            let summary = match handle.join() {
+            let summary = match rx.await {
                 Ok(Ok(summary)) => summary,
                 Ok(Err(err)) => {
                     std::fs::remove_file(&part).ok();
@@ -3498,10 +3492,11 @@ impl Controller {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let handle = std::thread::Builder::new()
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let spawned = std::thread::Builder::new()
                 .name("snapit-scroll-finish".into())
                 .spawn(move || {
-                    session.finish().map(|result| {
+                    let res = session.finish().map(|result| {
                         result.map(|(image, content_shift)| {
                             Self::sync_scroll_annotation_shapes(
                                 &mut annotations,
@@ -3513,20 +3508,14 @@ impl Controller {
                             annotations.commit();
                             (image, Arc::new(annotations.committed().to_vec()))
                         })
-                    })
+                    });
+                    let _ = tx.send(res);
                 });
-            let image = match handle {
-                Ok(handle) => {
-                    while !handle.is_finished() {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(4))
-                            .await;
-                    }
-                    match handle.join() {
-                        Ok(res) => res,
-                        Err(_) => Err(anyhow::anyhow!("scroll finish thread crashed")),
-                    }
-                }
+            let image = match spawned {
+                Ok(_) => match rx.await {
+                    Ok(res) => res,
+                    Err(_) => Err(anyhow::anyhow!("scroll finish thread crashed")),
+                },
                 Err(err) => Err(err.into()),
             };
             this.update(cx, |this, cx| {
