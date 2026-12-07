@@ -51,7 +51,7 @@ pub(crate) struct PaletteMap {
     pub(crate) quant: NeuQuant,
     pub(crate) palette: Vec<u8>,
     pub(crate) lut: Vec<u8>,
-    pub(crate) resolved: Vec<bool>,
+    pub(crate) resolved: Vec<u64>,
     pub(crate) reserved: Vec<u8>,
 }
 
@@ -85,7 +85,7 @@ impl PaletteMap {
             quant,
             palette,
             lut: vec![0u8; GIF_LUT_SIZE],
-            resolved: vec![false; GIF_LUT_SIZE],
+            resolved: vec![0u64; GIF_LUT_SIZE / 64],
             reserved: Vec::new(),
         }
     }
@@ -108,13 +108,14 @@ impl PaletteMap {
             .expect("NeuQuant always returns 256 colors");
         self.palette[index * 3..index * 3 + 3].copy_from_slice(&color);
         self.reserved.push(index as u8);
-        self.resolved.fill(false);
+        self.resolved.fill(0);
     }
 
     pub(crate) fn index(&mut self, pixel: &[u8]) -> u8 {
         self.index_rgb(pixel[0], pixel[1], pixel[2])
     }
 
+    #[cfg(test)]
     pub(crate) fn index_at(&mut self, pixel: &[u8], x: u32, y: u32) -> u8 {
         let offset = GIF_DITHER[y as usize % 4][x as usize % 4];
         self.index_rgb(
@@ -124,12 +125,15 @@ impl PaletteMap {
         )
     }
 
+    #[inline]
     pub(crate) fn index_rgb(&mut self, red: u8, green: u8, blue: u8) -> u8 {
         let r = (red as usize) >> GIF_LUT_SHIFT;
         let g = (green as usize) >> GIF_LUT_SHIFT;
         let b = (blue as usize) >> GIF_LUT_SHIFT;
         let bin = (r << (2 * GIF_LUT_BITS)) | (g << GIF_LUT_BITS) | b;
-        if !self.resolved[bin] {
+        let word = bin >> 6;
+        let mask = 1u64 << (bin & 63);
+        if (self.resolved[word] & mask) == 0 {
             let step = 1 << GIF_LUT_SHIFT;
             let center = [
                 (r * step + step / 2) as u8,
@@ -152,32 +156,42 @@ impl PaletteMap {
                 .min_by_key(|(_, error)| *error)
                 .map(|(index, _)| index);
             self.lut[bin] = reserved.unwrap_or_else(|| self.quant.index_of(&center) as u8);
-            self.resolved[bin] = true;
+            self.resolved[word] |= mask;
         }
         self.lut[bin]
     }
 
     pub(crate) fn indices(&mut self, frame: &RgbaImage) -> Vec<u8> {
-        let width = frame.width();
-        frame
-            .as_raw()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(at, pixel)| self.index_at(pixel, at as u32 % width, at as u32 / width))
-            .collect()
+        let (width, height) = frame.dimensions();
+        self.indices_rect(
+            frame,
+            DirtyRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        )
     }
 
     pub(crate) fn indices_rect(&mut self, frame: &RgbaImage, rect: DirtyRect) -> Vec<u8> {
         let width = frame.width() as usize;
         let raw = frame.as_raw();
         let mut out = Vec::with_capacity(rect.width as usize * rect.height as usize);
+        let x0 = rect.x as usize;
         for y in rect.y..rect.y + rect.height {
-            let start = (y as usize * width + rect.x as usize) * 4;
+            let dither_row = GIF_DITHER[(y as usize) & 3];
+            let start = (y as usize * width + x0) * 4;
             let (pixels, _) = raw[start..start + rect.width as usize * 4].as_chunks::<4>();
-            for (column, pixel) in pixels.iter().enumerate() {
-                out.push(self.index_at(pixel, rect.x + column as u32, y));
+            let mut x_phase = x0 & 3;
+            for pixel in pixels {
+                let offset = dither_row[x_phase];
+                out.push(self.index_rgb(
+                    (i32::from(pixel[0]) + offset).clamp(0, 255) as u8,
+                    (i32::from(pixel[1]) + offset).clamp(0, 255) as u8,
+                    (i32::from(pixel[2]) + offset).clamp(0, 255) as u8,
+                ));
+                x_phase = (x_phase + 1) & 3;
             }
         }
         out
