@@ -674,7 +674,7 @@ impl Shape {
                 {
                     return true;
                 }
-                let total_len = polyline_length(&spine);
+                let total_len = polyline_length(spine);
                 if total_len < MIN_SPAN {
                     return false;
                 }
@@ -687,7 +687,7 @@ impl Shape {
                     ArrowStyle::Barbed => (arrow_head(style.size) * 1.1).min(head_cap),
                     _ => arrow_head(style.size).min(head_cap),
                 };
-                let end_head = spine_end_head(&spine, head_len);
+                let end_head = spine_end_head(spine, head_len);
                 match arrow_style {
                     ArrowStyle::Classic
                     | ArrowStyle::Hollow
@@ -713,7 +713,7 @@ impl Shape {
                     ArrowStyle::Double | ArrowStyle::HollowDouble => {
                         end_head.is_some_and(|(tip, head)| {
                             point_in_triangle([x, y], tip, head[0], head[1])
-                        }) || spine_start_head(&spine, head_len).is_some_and(|(tip, head)| {
+                        }) || spine_start_head(spine, head_len).is_some_and(|(tip, head)| {
                             point_in_triangle([x, y], tip, head[0], head[1])
                         })
                     }
@@ -962,12 +962,12 @@ impl Layer {
             return false;
         };
         self.snapshot();
-        if let Some(Shape::Arrow { bends, .. }) = Arc::make_mut(&mut self.shapes).get_mut(ix) {
-            if bend_ix < bends.len() {
-                bends.remove(bend_ix);
-                log::debug!("annotate: removed arrow bend {bend_ix} on shape {ix}");
-                return true;
-            }
+        if let Some(Shape::Arrow { bends, .. }) = Arc::make_mut(&mut self.shapes).get_mut(ix)
+            && bend_ix < bends.len()
+        {
+            bends.remove(bend_ix);
+            log::debug!("annotate: removed arrow bend {bend_ix} on shape {ix}");
+            return true;
         }
         self.discard_snapshot();
         false
@@ -4452,8 +4452,14 @@ mod tests {
                     (ArrowStyle::Classic, ArrowRenderPlan::Classic { shaft, .. }) => {
                         assert!(shaft.len() >= 2);
                     }
+                    (ArrowStyle::Hollow, ArrowRenderPlan::Hollow { shaft, .. }) => {
+                        assert!(shaft.len() >= 2);
+                    }
                     (ArrowStyle::Tapered, ArrowRenderPlan::Tapered { polygon }) => {
                         assert!(polygon.len() >= 7);
+                    }
+                    (ArrowStyle::Barbed, ArrowRenderPlan::Barbed { shaft, .. }) => {
+                        assert!(shaft.len() >= 2);
                     }
                     (ArrowStyle::Open, ArrowRenderPlan::Open { spine, .. }) => {
                         assert!(spine.len() >= 2);
@@ -4461,7 +4467,14 @@ mod tests {
                     (ArrowStyle::Dashed, ArrowRenderPlan::Dashed { segments, .. }) => {
                         assert!(!segments.is_empty());
                     }
+                    (ArrowStyle::Dot, ArrowRenderPlan::Dot { shaft, dot_radius, .. }) => {
+                        assert!(shaft.len() >= 2);
+                        assert!(dot_radius > 0.0);
+                    }
                     (ArrowStyle::Double, ArrowRenderPlan::Double { shaft, .. }) => {
+                        assert!(shaft.len() >= 2);
+                    }
+                    (ArrowStyle::HollowDouble, ArrowRenderPlan::HollowDouble { shaft, .. }) => {
                         assert!(shaft.len() >= 2);
                     }
                     _ => panic!("render plan variant mismatch for {style:?}"),
