@@ -30,7 +30,6 @@ LEGACY_CAPS: dict[str, int] = {
     "crates/recorder/src/tests.rs": 897,
     "crates/app/src/annotate/raster.rs": 866,
     "crates/recorder/src/video/mp4_colour.rs": 853,
-    "crates/scroll/src/stitch/matcher.rs": 828,
     "crates/app/src/annotate/paint.rs": 802,
 }
 
