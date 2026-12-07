@@ -26,14 +26,15 @@ use objc2_av_foundation::{
     AVVideoTransferFunctionKey, AVVideoWidthKey, AVVideoYCbCrMatrix_ITU_R_709_2,
     AVVideoYCbCrMatrix_ITU_R_2020, AVVideoYCbCrMatrixKey,
 };
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::CMTime;
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
     CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetDataSize, CVPixelBufferGetHeightOfPlane,
     CVPixelBufferGetPlaneCount, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
+    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
 };
 use objc2_foundation::{NSError, NSMutableDictionary, NSNumber, NSString, NSURL};
@@ -165,11 +166,12 @@ impl Mp4Sink {
         }
         unsafe { writer.addInput(&input) };
 
+        let source_attrs = source_pixel_buffer_attributes(kCVPixelFormatType_32BGRA, width, height);
         let adaptor = unsafe {
             AVAssetWriterInputPixelBufferAdaptor::initWithAssetWriterInput_sourcePixelBufferAttributes(
                 AVAssetWriterInputPixelBufferAdaptor::alloc(),
                 &input,
-                None,
+                Some(&source_attrs),
             )
         };
 
@@ -207,7 +209,7 @@ impl Mp4Sink {
         }
 
         let buffer_started = Instant::now();
-        let buffer = pixel_buffer(frame)?;
+        let buffer = pooled_pixel_buffer(&self.adaptor, self.width, self.height, kCVPixelFormatType_32BGRA)?;
         self.t_buffer += buffer_started.elapsed();
         let copy_started = Instant::now();
         {
@@ -497,11 +499,16 @@ impl HdrMp4Sink {
         }
         unsafe { writer.addInput(&input) };
 
+        let source_attrs = source_pixel_buffer_attributes(
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            width,
+            height,
+        );
         let adaptor = unsafe {
             AVAssetWriterInputPixelBufferAdaptor::initWithAssetWriterInput_sourcePixelBufferAttributes(
                 AVAssetWriterInputPixelBufferAdaptor::alloc(),
                 &input,
-                None,
+                Some(&source_attrs),
             )
         };
 
@@ -534,10 +541,15 @@ impl HdrMp4Sink {
         })
     }
 
-    /// Copy the planes into a fresh 10-bit buffer and hand it to the encoder.
+    /// Copy the planes into a pooled 10-bit buffer and hand it to the encoder.
     fn append_planes(&mut self, at: Duration) -> Result<()> {
         let buffer_started = Instant::now();
-        let buffer = planar_pixel_buffer(self.width, self.height)?;
+        let buffer = pooled_pixel_buffer(
+            &self.adaptor,
+            self.width,
+            self.height,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        )?;
         self.t_buffer += buffer_started.elapsed();
         let copy_started = Instant::now();
         {
@@ -580,8 +592,10 @@ impl HdrMp4Sink {
                     }
                     for (y, line) in source.chunks_exact(row).enumerate() {
                         let dst = std::slice::from_raw_parts_mut(base.add(y * stride), stride);
-                        dst.fill(0);
                         dst[..row].copy_from_slice(line);
+                        if stride > row {
+                            dst[row..].fill(0);
+                        }
                     }
                 }
             }
@@ -710,6 +724,7 @@ impl FrameSink for HdrMp4Sink {
 }
 
 /// A 10-bit 4:2:0 video-range buffer, the layout `hdr::convert` produces.
+#[cfg(test)]
 fn planar_pixel_buffer(width: usize, height: usize) -> Result<CFRetained<CVPixelBuffer>> {
     let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
     // SAFETY: `raw` is a valid out-pointer receiving a +1 retained `CVPixelBuffer` on status 0.
@@ -795,16 +810,57 @@ fn validate_plane_rows(
     Ok(())
 }
 
-fn pixel_buffer(frame: &RgbaImage) -> Result<CFRetained<CVPixelBuffer>> {
-    let (width, height) = frame.dimensions();
+fn cf_as_ns_string(key: &CFString) -> &NSString {
+    // SAFETY: `CFString` and `NSString` are toll-free bridged.
+    unsafe { &*(key as *const CFString as *const NSString) }
+}
+
+fn source_pixel_buffer_attributes(
+    pixel_format: u32,
+    width: u32,
+    height: u32,
+) -> Retained<NSMutableDictionary<NSString, AnyObject>> {
+    let attrs = NSMutableDictionary::<NSString, AnyObject>::new();
+    let (fmt_key, width_key, height_key) = unsafe {
+        (
+            cf_as_ns_string(kCVPixelBufferPixelFormatTypeKey),
+            cf_as_ns_string(kCVPixelBufferWidthKey),
+            cf_as_ns_string(kCVPixelBufferHeightKey),
+        )
+    };
+    attrs.insert(fmt_key, any(&*NSNumber::new_u32(pixel_format)));
+    attrs.insert(width_key, any(&*NSNumber::new_u32(width)));
+    attrs.insert(height_key, any(&*NSNumber::new_u32(height)));
+    attrs
+}
+
+fn pooled_pixel_buffer(
+    adaptor: &AVAssetWriterInputPixelBufferAdaptor,
+    width: usize,
+    height: usize,
+    pixel_format: u32,
+) -> Result<CFRetained<CVPixelBuffer>> {
+    if let Some(pool) = unsafe { adaptor.pixelBufferPool() } {
+        let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+        // SAFETY: `pool` is retained by the adaptor and `raw` receives a +1 `CVPixelBuffer`.
+        let status = unsafe {
+            CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut raw))
+        };
+        if status == 0
+            && let Some(raw) = NonNull::new(raw)
+        {
+            // SAFETY: `CVPixelBufferPoolCreatePixelBuffer` succeeded and returned a +1 owned reference.
+            return Ok(unsafe { CFRetained::from_raw(raw) });
+        }
+    }
     let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
     // SAFETY: `raw` is a valid out-pointer receiving a +1 retained `CVPixelBuffer` on status 0.
     let status = unsafe {
         CVPixelBufferCreate(
             None,
-            width as usize,
-            height as usize,
-            kCVPixelFormatType_32BGRA,
+            width,
+            height,
+            pixel_format,
             None,
             NonNull::from(&mut raw),
         )
@@ -902,6 +958,34 @@ mod presentation_tests {
                 data_size,
             )
             .expect("CoreVideo's planar layout fits its data size");
+        }
+    }
+
+    #[test]
+    fn source_pixel_buffer_attributes_create_a_working_pool() {
+        use objc2_core_foundation::CFDictionary;
+        for format in [
+            kCVPixelFormatType_32BGRA,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        ] {
+            let attrs = source_pixel_buffer_attributes(format, 320, 200);
+            let cf_attrs: &CFDictionary =
+                unsafe { &*(&*attrs as *const _ as *const CFDictionary) };
+            let mut pool: *mut CVPixelBufferPool = std::ptr::null_mut();
+            let status = unsafe {
+                CVPixelBufferPool::create(None, None, Some(cf_attrs), NonNull::from(&mut pool))
+            };
+            assert_eq!(status, 0, "CVPixelBufferPool::create failed for {format:#x}");
+            let pool = unsafe { CFRetained::from_raw(NonNull::new(pool).unwrap()) };
+            let mut raw: *mut CVPixelBuffer = std::ptr::null_mut();
+            let status = unsafe {
+                CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut raw))
+            };
+            assert_eq!(
+                status, 0,
+                "CVPixelBufferPool::create_pixel_buffer failed for {format:#x}"
+            );
+            let _buffer = unsafe { CFRetained::from_raw(NonNull::new(raw).unwrap()) };
         }
     }
 
