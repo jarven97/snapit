@@ -286,7 +286,6 @@ pub struct Controller {
     ocr_revision: usize,
     ocr_engine_revision: u64,
     ocr_engine: Option<Arc<dyn OcrEngine>>,
-    last_capture: Option<Captured>,
     clipboard_file: Option<PathBuf>,
     /// Only the newest disk-backed copy may publish, replace the managed file,
     /// or announce completion. Older workers clean up only their own output.
@@ -335,7 +334,6 @@ impl Controller {
             ocr_revision: 0,
             ocr_engine_revision: 0,
             ocr_engine: None,
-            last_capture: None,
             clipboard_file: None,
             copy_serial: 0,
             last_display_id: None,
@@ -1798,9 +1796,8 @@ impl Controller {
         }
     }
 
-    /// Keep a capture for "pin last capture" and auto-save it to history.
+    /// Auto-save a capture to history.
     pub(crate) fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
-        self.last_capture = Some(captured.clone());
         HistoryStore::global(cx).update(cx, |history, cx| {
             history.add_image(captured.composition.clone(), captured.scale, None, cx)
         });
@@ -1808,7 +1805,6 @@ impl Controller {
 
     pub(crate) fn remember_and_copy(&mut self, captured: Captured, cx: &mut Context<Self>) {
         if captured.composition.clipboard_uses_file() {
-            self.last_capture = Some(captured.clone());
             let history_task = HistoryStore::global(cx).update(cx, |history, cx| {
                 history.can_record(cx).then(|| {
                     history.add_image_returning_path(
@@ -1880,12 +1876,8 @@ impl Controller {
         .detach();
     }
 
-    /// Pin the most recent capture of this session, else the newest image in history.
+    /// Pin the newest image in history.
     pub fn pin_last(&mut self, cx: &mut Context<Self>) {
-        if let Some(captured) = self.last_capture.clone() {
-            self.open_pin_async(captured, None, cx);
-            return;
-        }
         let latest = {
             let store = HistoryStore::global(cx).read(cx);
             store.entries().next().map(|entry| {
@@ -2193,7 +2185,6 @@ impl Controller {
     }
 
     fn recognize(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.last_capture = Some(captured.clone());
         let Captured {
             clean_sdr,
             composition,
