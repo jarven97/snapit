@@ -317,7 +317,7 @@ struct ToolbarDrag {
 #[cfg(test)]
 use paint::{selection_outline_rects, shade_rects};
 #[cfg(test)]
-use toolbar::{clamp_toolbar_origin, clamp_toolbar_origin_with_size, style_row_origin, style_row_size_from_measurement, toolbar_origin};
+use toolbar::{clamp_toolbar_origin, style_row_origin, style_row_size_from_measurement, toolbar_origin};
 
 impl OverlayView {
     pub fn new(
