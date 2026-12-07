@@ -11,11 +11,11 @@ from __future__ import annotations
 import pathlib
 import sys
 
-DEFAULT_MAX_LINES = 1500
+DEFAULT_MAX_LINES = 800
 
 # Ratchet caps for existing large files. Lower these as files are split further.
 LEGACY_CAPS: dict[str, int] = {
-    "crates/app/src/controller.rs": 4574,
+    "crates/app/src/controller.rs": 4554,
     "crates/app/src/watermark_editor.rs": 4491,
     "crates/app/src/overlay/mod.rs": 3318,
     "crates/app/src/image_editor.rs": 2892,
@@ -29,6 +29,19 @@ LEGACY_CAPS: dict[str, int] = {
     "crates/app/src/annotate/mod.rs": 1786,
     "crates/app/src/updater/mod.rs": 1708,
     "crates/app/src/annotate/tests.rs": 1631,
+    "crates/store/src/history.rs": 1455,
+    "crates/app/src/scroll_bar.rs": 1343,
+    "crates/recorder/src/lib.rs": 1292,
+    "crates/recorder/src/video/macos.rs": 1161,
+    "crates/capture/src/lib.rs": 1092,
+    "crates/app/src/pin.rs": 1031,
+    "crates/store/src/config/tests.rs": 1007,
+    "crates/store/src/config/mod.rs": 914,
+    "crates/recorder/src/tests.rs": 897,
+    "crates/app/src/annotate/raster.rs": 866,
+    "crates/recorder/src/video/mp4_colour.rs": 853,
+    "crates/scroll/src/stitch/matcher.rs": 828,
+    "crates/app/src/annotate/paint.rs": 802,
 }
 
 
