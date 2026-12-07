@@ -2563,9 +2563,11 @@ toolbar_hidden = ["mosaic", "bad_tool", "mosaic"]
         let expected_order = current.toolbar_order.clone();
         let expected_hidden = current.toolbar_hidden.clone();
 
-        let mut updated_styles = AnnotationConfig::default();
-        updated_styles.arrow_style = ArrowStyle::Double;
-        updated_styles.arrow_path = ArrowPath::Polyline;
+        let mut updated_styles = AnnotationConfig {
+            arrow_style: ArrowStyle::Double,
+            arrow_path: ArrowPath::Polyline,
+            ..AnnotationConfig::default()
+        };
         updated_styles.rect.size = 10;
 
         current.apply_style_defaults(&updated_styles);
