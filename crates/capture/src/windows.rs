@@ -49,25 +49,52 @@ pub(crate) fn clip_to_monitor(windows: &[WindowInfo], monitor: &MonitorInfo) -> 
 mod imp {
     use std::ffi::c_void;
 
+    use std::sync::OnceLock;
+
     use objc2_core_foundation::{
-        CFDictionary, CFGetTypeID, CFNumber, CFNumberType, CFString, CFType, CGRect,
+        CFDictionary, CFGetTypeID, CFNumber, CFNumberType, CFRetained, CFString, CFType, CGRect,
         ConcreteType as _,
     };
+
+    struct WindowKeys {
+        alpha: CFRetained<CFString>,
+        layer: CFRetained<CFString>,
+        sharing: CFRetained<CFString>,
+        bounds: CFRetained<CFString>,
+        number: CFRetained<CFString>,
+        owner_pid: CFRetained<CFString>,
+    }
+
+    // SAFETY: CoreFoundation constant-like immutable `CFString` instances are
+    // thread-safe to share across threads for dictionary lookups.
+    unsafe impl Sync for WindowKeys {}
+    unsafe impl Send for WindowKeys {}
+
+    fn keys() -> &'static WindowKeys {
+        static KEYS: OnceLock<WindowKeys> = OnceLock::new();
+        KEYS.get_or_init(|| WindowKeys {
+            alpha: CFString::from_str("kCGWindowAlpha"),
+            layer: CFString::from_str("kCGWindowLayer"),
+            sharing: CFString::from_str("kCGWindowSharingState"),
+            bounds: CFString::from_str("kCGWindowBounds"),
+            number: CFString::from_str("kCGWindowNumber"),
+            owner_pid: CFString::from_str("kCGWindowOwnerPID"),
+        })
+    }
     use objc2_core_graphics::{
         CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
     };
 
     use crate::{Region, windows::WindowInfo};
 
-    fn dict_value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
-        let key = CFString::from_str(key);
+    fn dict_value(dict: &CFDictionary, key: &CFString) -> Option<*const c_void> {
         // SAFETY: `dict` is a valid CFDictionary reference and `key` is a valid
-        // CFString alive for the duration of the lookup.
-        let value = unsafe { dict.value((key.as_ref() as *const CFString).cast()) };
+        // static CFString alive for the entire process lifetime.
+        let value = unsafe { dict.value((key as *const CFString).cast()) };
         (!value.is_null()).then_some(value)
     }
 
-    fn dict_number<'a>(dict: &'a CFDictionary, key: &str) -> Option<&'a CFNumber> {
+    fn dict_number<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFNumber> {
         let value = dict_value(dict, key)?;
         // SAFETY: `value` is a non-null CoreFoundation object borrowed from `dict`.
         let cf_type = unsafe { &*(value as *const CFType) };
@@ -78,14 +105,14 @@ mod imp {
         Some(unsafe { &*(value as *const CFNumber) })
     }
 
-    fn dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
+    fn dict_i32(dict: &CFDictionary, key: &CFString) -> Option<i32> {
         let number = dict_number(dict, key)?;
         let mut out = 0i32;
         // SAFETY: `out` is a valid writable `i32` matching `CFNumberType::IntType`.
         unsafe { number.value(CFNumberType::IntType, (&mut out as *mut i32).cast()) }.then_some(out)
     }
 
-    fn dict_f64(dict: &CFDictionary, key: &str) -> Option<f64> {
+    fn dict_f64(dict: &CFDictionary, key: &CFString) -> Option<f64> {
         let number = dict_number(dict, key)?;
         let mut out = 0f64;
         // SAFETY: `out` is a valid writable `f64` matching `CFNumberType::Float64Type`.
@@ -108,6 +135,7 @@ mod imp {
 
     pub fn all() -> Vec<WindowInfo> {
         // The list is ordered front-to-back; desktop elements are excluded.
+        let keys = keys();
         let Some(list) = CGWindowListCopyWindowInfo(
             CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
             0,
@@ -123,7 +151,7 @@ mod imp {
             };
             // Invisible helpers and capture-excluded windows are not in the
             // frozen frame, so selecting them would capture the wrong pixels.
-            if dict_f64(dict, "kCGWindowAlpha").unwrap_or(0.0) <= 0.0 {
+            if dict_f64(dict, &keys.alpha).unwrap_or(0.0) <= 0.0 {
                 continue;
             }
             // Only normal application windows. The menu bar, status items,
@@ -131,13 +159,13 @@ mod imp {
             // last is a full-screen transparent window that would otherwise
             // sit in front of every app and win the hit test with no
             // selectable elements inside.
-            if dict_i32(dict, "kCGWindowLayer").unwrap_or(0) != 0 {
+            if dict_i32(dict, &keys.layer).unwrap_or(0) != 0 {
                 continue;
             }
-            if dict_i32(dict, "kCGWindowSharingState").unwrap_or(0) == 0 {
+            if dict_i32(dict, &keys.sharing).unwrap_or(0) == 0 {
                 continue;
             }
-            let Some(bounds) = dict_value(dict, "kCGWindowBounds").and_then(as_cf_dict) else {
+            let Some(bounds) = dict_value(dict, &keys.bounds).and_then(as_cf_dict) else {
                 continue;
             };
             let mut rect = CGRect::default();
@@ -155,8 +183,8 @@ mod imp {
                     rect.size.width as f32,
                     rect.size.height as f32,
                 ),
-                dict_f64(dict, "kCGWindowNumber").unwrap_or(0.0) as u64,
-                dict_f64(dict, "kCGWindowOwnerPID").unwrap_or(0.0) as u32,
+                dict_f64(dict, &keys.number).unwrap_or(0.0) as u64,
+                dict_f64(dict, &keys.owner_pid).unwrap_or(0.0) as u32,
             ));
         }
         windows
