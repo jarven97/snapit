@@ -12,8 +12,19 @@ pub(super) enum ArrowRenderPlan {
         tip: [f32; 2],
         head: [[f32; 2]; 2],
     },
+    Hollow {
+        shaft: Vec<[f32; 2]>,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+    },
     Tapered {
         polygon: Vec<[f32; 2]>,
+    },
+    Barbed {
+        shaft: Vec<[f32; 2]>,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+        notch: [f32; 2],
     },
     Open {
         spine: Vec<[f32; 2]>,
@@ -25,6 +36,13 @@ pub(super) enum ArrowRenderPlan {
         tip: [f32; 2],
         head: [[f32; 2]; 2],
     },
+    Dot {
+        shaft: Vec<[f32; 2]>,
+        dot: [f32; 2],
+        dot_radius: f32,
+        tip: [f32; 2],
+        head: [[f32; 2]; 2],
+    },
     Double {
         shaft: Vec<[f32; 2]>,
         end_tip: [f32; 2],
@@ -32,6 +50,17 @@ pub(super) enum ArrowRenderPlan {
         start_tip: [f32; 2],
         start_head: [[f32; 2]; 2],
     },
+    HollowDouble {
+        shaft: Vec<[f32; 2]>,
+        end_tip: [f32; 2],
+        end_head: [[f32; 2]; 2],
+        start_tip: [f32; 2],
+        start_head: [[f32; 2]; 2],
+    },
+}
+
+pub(super) fn dot_anchor_radius(stroke_size: f32) -> f32 {
+    (stroke_size * 1.15).max(3.0)
 }
 
 pub(super) fn build_arrow_render_plan(
@@ -54,9 +83,27 @@ pub(super) fn build_arrow_render_plan(
             let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
             Some(ArrowRenderPlan::Classic { shaft, tip, head })
         }
+        ArrowStyle::Hollow => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.98);
+            Some(ArrowRenderPlan::Hollow { shaft, tip, head })
+        }
         ArrowStyle::Tapered => {
             let polygon = tapered_spine_polygon(&spine, stroke_size)?;
             Some(ArrowRenderPlan::Tapered { polygon })
+        }
+        ArrowStyle::Barbed => {
+            let head_len = (arrow_head(stroke_size) * 1.1).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            let notch = point_from_end(&spine, head_len * 0.68);
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.66);
+            Some(ArrowRenderPlan::Barbed {
+                shaft,
+                tip,
+                head,
+                notch,
+            })
         }
         ArrowStyle::Open => {
             let head_len = arrow_head(stroke_size).min(total_len * 0.8);
@@ -76,12 +123,39 @@ pub(super) fn build_arrow_render_plan(
                 head,
             })
         }
+        ArrowStyle::Dot => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.8);
+            let (tip, head) = spine_end_head(&spine, head_len)?;
+            let dot = spine[0];
+            let dot_radius = dot_anchor_radius(stroke_size);
+            let shaft = trim_polyline(&spine, 0.0, head_len * 0.55);
+            Some(ArrowRenderPlan::Dot {
+                shaft,
+                dot,
+                dot_radius,
+                tip,
+                head,
+            })
+        }
         ArrowStyle::Double => {
             let head_len = arrow_head(stroke_size).min(total_len * 0.45);
             let (end_tip, end_head) = spine_end_head(&spine, head_len)?;
             let (start_tip, start_head) = spine_start_head(&spine, head_len)?;
             let shaft = trim_polyline(&spine, head_len * 0.55, head_len * 0.55);
             Some(ArrowRenderPlan::Double {
+                shaft,
+                end_tip,
+                end_head,
+                start_tip,
+                start_head,
+            })
+        }
+        ArrowStyle::HollowDouble => {
+            let head_len = arrow_head(stroke_size).min(total_len * 0.45);
+            let (end_tip, end_head) = spine_end_head(&spine, head_len)?;
+            let (start_tip, start_head) = spine_start_head(&spine, head_len)?;
+            let shaft = trim_polyline(&spine, head_len * 0.98, head_len * 0.98);
+            Some(ArrowRenderPlan::HollowDouble {
                 shaft,
                 end_tip,
                 end_head,

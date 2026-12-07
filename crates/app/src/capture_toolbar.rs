@@ -385,10 +385,14 @@ pub struct ArrowStyleControls {
 fn arrow_style_label(style: ArrowStyle) -> String {
     let key = match style {
         ArrowStyle::Classic => "overlay.arrow.style.classic",
+        ArrowStyle::Hollow => "overlay.arrow.style.hollow",
         ArrowStyle::Tapered => "overlay.arrow.style.tapered",
+        ArrowStyle::Barbed => "overlay.arrow.style.barbed",
         ArrowStyle::Open => "overlay.arrow.style.open",
         ArrowStyle::Dashed => "overlay.arrow.style.dashed",
+        ArrowStyle::Dot => "overlay.arrow.style.dot",
         ArrowStyle::Double => "overlay.arrow.style.double",
+        ArrowStyle::HollowDouble => "overlay.arrow.style.hollow_double",
     };
     t!(key).to_string()
 }
