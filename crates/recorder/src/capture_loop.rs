@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "windows")]
+use anyhow::Context as _;
 use anyhow::{Result, anyhow};
 #[cfg(target_os = "windows")]
 use crate::WINDOWS_FIRST_FRAME_GRACE;

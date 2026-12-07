@@ -117,6 +117,7 @@ enum ScreenshotPixels {
     },
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(clippy::infallible_destructuring_match))]
 impl ScreenshotPixels {
     fn dimensions(&self) -> (u32, u32) {
         match self {
@@ -191,6 +192,7 @@ impl Screenshot {
 
     /// Returns a background task closure that pre-converts lazy BGRA pixels
     /// into RGBA once the freeze overlay is already visible.
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::infallible_destructuring_match))]
     pub fn warm_rgba_task(&self) -> Option<RgbaWarmer> {
         match self.pixels.as_ref() {
             ScreenshotPixels::Rgba(_) => None,
