@@ -2138,15 +2138,15 @@ mod tests {
 
     fn red_watermark() -> Arc<RasterLayer> {
         Arc::new(RasterLayer {
-            tiles: vec![RasterTile {
-                bounds: PixelRect {
+            tiles: vec![RasterTile::from_image(
+                PixelRect {
                     x: 4,
                     y: 4,
                     width: 8,
                     height: 8,
                 },
-                pixels: vec![[255, 0, 0, 255]; 8 * 8],
-            }],
+                Arc::new(RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))),
+            )],
         })
     }
 
@@ -2157,15 +2157,15 @@ mod tests {
         assert!(matches!(unchanged, FrameData::Sdr(ref image) if Arc::ptr_eq(&source, image)));
 
         let watermark = Arc::new(RasterLayer {
-            tiles: vec![RasterTile {
-                bounds: PixelRect {
+            tiles: vec![RasterTile::from_image(
+                PixelRect {
                     x: 0,
                     y: 0,
                     width: 1,
                     height: 1,
                 },
-                pixels: vec![[255, 0, 0, 128]],
-            }],
+                Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 128]))),
+            )],
         });
         let composed = FrameData::Sdr(source.clone()).apply_watermark(Some(&watermark));
         assert_eq!(source.get_pixel(0, 0).0, [0, 0, 0, 255]);

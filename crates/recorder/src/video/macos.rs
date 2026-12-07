@@ -935,15 +935,15 @@ mod hdr_sink_tests {
 
     fn watermark() -> Arc<RasterLayer> {
         Arc::new(RasterLayer {
-            tiles: vec![RasterTile {
-                bounds: PixelRect {
+            tiles: vec![RasterTile::from_image(
+                PixelRect {
                     x: 280,
                     y: 160,
                     width: 32,
                     height: 32,
                 },
-                pixels: vec![[0, 96, 255, 255]; 32 * 32],
-            }],
+                Arc::new(RgbaImage::from_pixel(32, 32, image::Rgba([0, 96, 255, 255]))),
+            )],
         })
     }
 
