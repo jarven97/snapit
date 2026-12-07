@@ -326,12 +326,7 @@ impl FrameProfile {
         let prev_row =
             &self.fine_luma[(y - 1) * self.fine_w + fine_x.start..(y - 1) * self.fine_w + fine_x.end];
         let curr_row = &self.fine_luma[y * self.fine_w + fine_x.start..y * self.fine_w + fine_x.end];
-        let sum: u32 = prev_row
-            .iter()
-            .zip(curr_row)
-            .map(|(a, b)| u32::from(a.abs_diff(*b)))
-            .sum();
-        sum as f32 / span as f32
+        slice_sad_u8(prev_row, curr_row) as f32 / span as f32
     }
 
     #[allow(dead_code)]
@@ -417,6 +412,59 @@ fn interior_columns(width: usize, scale: f32) -> std::ops::Range<usize> {
 
 fn luma(r: u8, g: u8, b: u8) -> u8 {
     ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8
+}
+
+/// Sum of absolute differences (`sum(|a[i] - b[i]|)`) with NEON/SSE2 SIMD fast paths.
+pub(crate) fn slice_sad_u8(a: &[u8], b: &[u8]) -> u32 {
+    let len = a.len().min(b.len());
+    let mut offset = 0usize;
+    let mut sum = 0u32;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vabdq_u8, vaddvq_u32, vdupq_n_u32, vld1q_u8, vpadalq_u16, vpaddlq_u8};
+        let simd_len = len & !15;
+        // SAFETY: `aarch64` guarantees NEON; `offset + 16 <= simd_len <= len`.
+        unsafe {
+            let mut acc = vdupq_n_u32(0);
+            let ap = a.as_ptr();
+            let bp = b.as_ptr();
+            while offset < simd_len {
+                let va = vld1q_u8(ap.add(offset));
+                let vb = vld1q_u8(bp.add(offset));
+                let diff = vabdq_u8(va, vb);
+                acc = vpadalq_u16(acc, vpaddlq_u8(diff));
+                offset += 16;
+            }
+            sum += vaddvq_u32(acc);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{__m128i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_sad_epu8, _mm_setzero_si128, _mm_srli_si128};
+        let simd_len = len & !15;
+        // SAFETY: `x86_64` guarantees SSE2; `offset + 16 <= simd_len <= len`.
+        unsafe {
+            let mut acc = _mm_setzero_si128();
+            let ap = a.as_ptr();
+            let bp = b.as_ptr();
+            while offset < simd_len {
+                let va = _mm_loadu_si128(ap.add(offset).cast::<__m128i>());
+                let vb = _mm_loadu_si128(bp.add(offset).cast::<__m128i>());
+                acc = _mm_add_epi64(acc, _mm_sad_epu8(va, vb));
+                offset += 16;
+            }
+            let lo = _mm_cvtsi128_si64(acc) as u64;
+            let hi = _mm_cvtsi128_si64(_mm_srli_si128::<8>(acc)) as u64;
+            sum += (lo + hi) as u32;
+        }
+    }
+
+    for (&x, &y) in a[offset..len].iter().zip(&b[offset..len]) {
+        sum += u32::from(x.abs_diff(y));
+    }
+    sum
 }
 
 pub(crate) fn sample_grid(raw: &[u8], w: usize, h: usize) -> [u32; 64] {
@@ -1381,12 +1429,7 @@ impl Stitcher {
         for y in (0..h).step_by(4) {
             let p_row = &prev.fine_luma[y * prev.fine_w + fx0..y * prev.fine_w + fx1];
             let c_row = &curr.fine_luma[y * curr.fine_w + fx0..y * curr.fine_w + fx1];
-            let sum: u32 = p_row
-                .iter()
-                .zip(c_row)
-                .map(|(a, b)| u32::from(a.abs_diff(*b)))
-                .sum();
-            if sum as f32 / fine_span as f32 > 5.0 {
+            if slice_sad_u8(p_row, c_row) as f32 / fine_span as f32 > 5.0 {
                 sampled_moving += 1;
             }
             sampled_total += 1;
@@ -1398,12 +1441,7 @@ impl Stitcher {
         let row_diff_at = |y: usize| -> f32 {
             let p_row = &prev.fine_luma[y * prev.fine_w + fx0..y * prev.fine_w + fx1];
             let c_row = &curr.fine_luma[y * curr.fine_w + fx0..y * curr.fine_w + fx1];
-            let sum: u32 = p_row
-                .iter()
-                .zip(c_row)
-                .map(|(a, b)| u32::from(a.abs_diff(*b)))
-                .sum();
-            sum as f32 / fine_span as f32
+            slice_sad_u8(p_row, c_row) as f32 / fine_span as f32
         };
 
         // Top sticky scan: stop at 4 consecutive moving rows. Include textured
@@ -2390,14 +2428,37 @@ impl Stitcher {
         if narrowed_end > narrowed_start + 16 {
             interior = narrowed_start..narrowed_end;
         }
-        let mut existing = vec![0u8; self.width as usize * 4];
+        let stride = self.width as usize * 4;
+        let band_rows = (hi - lo) as usize;
+        const MAX_SEAM_BATCH_BYTES: usize = 4 * 1024 * 1024;
+        let batch = if band_rows.saturating_mul(stride) <= MAX_SEAM_BATCH_BYTES {
+            let mut buf = vec![0u8; band_rows * stride];
+            self.rows.copy_to(lo, band_rows as u32, &mut buf)?;
+            Some(buf)
+        } else {
+            None
+        };
+        let mut existing = if batch.is_none() {
+            vec![0u8; stride]
+        } else {
+            Vec::new()
+        };
+        let mut eval_row = |cy: i32| -> Result<u64> {
+            let src_row = (cy - frame_y) as u32 + active_top;
+            let src = raw_rows(frame, src_row, src_row + 1);
+            let row_slice: &[u8] = if let Some(ref buf) = batch {
+                let off = (cy - lo) as usize * stride;
+                &buf[off..off + stride]
+            } else {
+                self.rows.copy_to(cy, 1, &mut existing)?;
+                &existing
+            };
+            Ok(sampled_row_diff(row_slice, src, step_x, interior.clone()))
+        };
         if hi - lo > 64 {
             let step_y = ((hi - lo) / 64).max(1);
             for cy in (lo..hi).step_by(step_y as usize) {
-                let src_row = (cy - frame_y) as u32 + active_top;
-                let src = raw_rows(frame, src_row, src_row + 1);
-                self.rows.copy_to(cy, 1, &mut existing)?;
-                let diff = sampled_row_diff(&existing, src, step_x, interior.clone());
+                let diff = eval_row(cy)?;
                 if diff < best_diff {
                     best_diff = diff;
                     best_y = cy;
@@ -2406,10 +2467,7 @@ impl Stitcher {
             let refine_lo = (best_y - step_y).max(lo);
             let refine_hi = (best_y + step_y + 1).min(hi);
             for cy in refine_lo..refine_hi {
-                let src_row = (cy - frame_y) as u32 + active_top;
-                let src = raw_rows(frame, src_row, src_row + 1);
-                self.rows.copy_to(cy, 1, &mut existing)?;
-                let diff = sampled_row_diff(&existing, src, step_x, interior.clone());
+                let diff = eval_row(cy)?;
                 if diff < best_diff {
                     best_diff = diff;
                     best_y = cy;
@@ -2417,10 +2475,7 @@ impl Stitcher {
             }
         } else {
             for cy in lo..hi {
-                let src_row = (cy - frame_y) as u32 + active_top;
-                let src = raw_rows(frame, src_row, src_row + 1);
-                self.rows.copy_to(cy, 1, &mut existing)?;
-                let diff = sampled_row_diff(&existing, src, step_x, interior.clone());
+                let diff = eval_row(cy)?;
                 if diff < best_diff {
                     best_diff = diff;
                     best_y = cy;
@@ -3145,12 +3200,7 @@ impl BandWeights {
                 if y > 0 {
                     let prev_row =
                         &profile.fine_luma[(y - 1) * profile.fine_w + fx0..(y - 1) * profile.fine_w + fx1];
-                    let vert_sum: u32 = prev_row
-                        .iter()
-                        .zip(row)
-                        .map(|(a, b)| u32::from(a.abs_diff(*b)))
-                        .sum();
-                    row_vert_grad[y] = vert_sum as f32 / span as f32;
+                    row_vert_grad[y] = slice_sad_u8(prev_row, row) as f32 / span as f32;
                 }
             }
         }
@@ -3213,11 +3263,7 @@ fn eval_coarse_shift(
             &prev.coarse_luma[py * prev.coarse_w + coarse_x.start..py * prev.coarse_w + coarse_x.end];
         let c_row =
             &curr.coarse_luma[cy * curr.coarse_w + coarse_x.start..cy * curr.coarse_w + coarse_x.end];
-        let err: u32 = p_row
-            .iter()
-            .zip(c_row)
-            .map(|(a, b)| u32::from(a.abs_diff(*b)))
-            .sum();
+        let err = slice_sad_u8(p_row, c_row);
         weighted_err += (err as f32 / coarse_span as f32) * w;
         weight_sum += w;
     }
