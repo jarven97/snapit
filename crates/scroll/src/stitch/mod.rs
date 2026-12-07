@@ -25,6 +25,7 @@ mod commit;
 mod feed;
 mod margins;
 mod matcher;
+mod matcher_coarse;
 mod preview;
 mod profile;
 mod sidebar;
