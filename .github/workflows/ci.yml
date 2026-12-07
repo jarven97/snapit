@@ -78,6 +78,7 @@ jobs:
           trap 'rm -rf "$fake_dir"' EXIT
           export PYTHONPYCACHEPREFIX="$fake_dir/pycache"
           python3 -m py_compile scripts/*.py
+          python3 scripts/check-file-sizes.py
           python3 scripts/test-release-rollback.py
 
           cat > "$fake_dir/cargo" <<'EOF'
