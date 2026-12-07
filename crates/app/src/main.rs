@@ -140,6 +140,9 @@ fn main() {
     // menu event; see `events::install` for why the ordering is required.
     let (events, incoming) = events::install();
 
+    #[cfg(target_os = "macos")]
+    overlay::ensure_macos_application();
+
     let app = gpui_kit::application()
         .with_assets(assets::AppAssets)
         .with_quit_mode(QuitMode::Explicit);

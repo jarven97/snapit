@@ -114,10 +114,20 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// 窗口层级全部保持在 `NSPopUpMenuWindowLevel`（101）以下，避免全屏选区浮层遮挡
-/// macOS 输入法候选框（第三方输入法与部分系统环境下候选窗层级为 101 或更低），
+/// 在 `gpui_kit::application()` 查询键盘布局（TIS）之前初始化 `GPUIApplication` 单例，
+/// 避免 NonactivatingPanel（`WindowKind::PopUp`）的 macOS 输入法组合失效。
+#[cfg(target_os = "macos")]
+pub fn ensure_macos_application() {
+    macos_window::ensure_application();
+}
+
+/// 窗口层级全部保持在 `NSPopUpMenuWindowLevel`（101）以下，避免遮挡弹出菜单与第三方输入法，
 /// 同时高于菜单栏（`NSMainMenuWindowLevel` = 24）与状态栏（25）：
 /// 选区浮层（27）> Pin / 录制条 / 滚动条（26）> 录制/滚动边框（25）> 菜单栏（24）。
+///
+/// 系统原生中文输入法由 `macos_window::install()` 在 `GPUIView` 上实现 `NSTextInputClient`
+/// 可选方法 `- (NSInteger)windowLevel` 向 `NSTextInputContext` / TSM 上报真实窗口层级，
+/// 从而自动浮在 27 层选区浮层上方，无需降低浮层露出现有菜单栏。
 #[cfg(target_os = "macos")]
 const OVERLAY_WINDOW_LEVEL: isize = 27;
 #[cfg(target_os = "macos")]
@@ -126,7 +136,7 @@ const FLOATING_WINDOW_LEVEL: isize = 26;
 const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 25;
 
 /// 将 Pin / 录制条 / 滚动条等浮动 PopUp 窗放到 `FLOATING_WINDOW_LEVEL`（低于选区浮层
-/// 且远低于输入法候选栏，避免使用 GPUI PopUp 默认的 101）。
+/// 且远低于弹出菜单层级，避免使用 GPUI PopUp 默认的 101）。
 pub(crate) fn set_floating_window_level(window: &mut Window) {
     #[cfg(target_os = "macos")]
     macos_window::set_window_level(window, FLOATING_WINDOW_LEVEL);
@@ -258,6 +268,8 @@ pub struct OverlayView {
     style_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
+    #[cfg(target_os = "macos")]
+    typing_ime_active: bool,
     _subscription: Subscription,
     _color_subscription: Subscription,
     _size_subscriptions: Vec<Subscription>,
@@ -389,6 +401,8 @@ impl OverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        macos_window::set_window_level(window, OVERLAY_WINDOW_LEVEL);
         #[cfg(target_os = "windows")]
         if let Some((x, y, width, height)) = session
             .read(cx)
@@ -501,6 +515,8 @@ impl OverlayView {
             toolbar_bounds: Rc::new(Cell::new(None)),
             style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
+            #[cfg(target_os = "macos")]
+            typing_ime_active: false,
             _subscription: subscription,
             _color_subscription: color_subscription,
             _size_subscriptions: size_subscriptions,
@@ -613,6 +629,7 @@ impl OverlayView {
         self.pointer = None;
         self.toolbar_bounds.set(None);
         self.style_bounds.set(None);
+        self.sync_typing_window(false, window, cx);
         // The window root paints the theme background behind this view; with
         // the frozen frame gone it would cover the whole live screen.
         gpui_kit::base::Root::update(window, cx, |root, _, cx| {
@@ -668,6 +685,7 @@ impl OverlayView {
         self.toolbar_bounds.set(None);
         self.style_bounds.set(None);
         self.toolbar_drag = None;
+        self.sync_typing_window(false, window, cx);
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
         macos_window::set_window_level(window, RECORDING_OUTLINE_WINDOW_LEVEL);
@@ -726,6 +744,19 @@ impl OverlayView {
         self.scroll_layer(cx)
             .map(|layer| layer.is_typing())
             .unwrap_or_else(|| self.session.read(cx).annotations().is_typing())
+    }
+
+    fn sync_typing_window(&mut self, typing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.typing_ime_active == typing {
+                return;
+            }
+            self.typing_ime_active = typing;
+            macos_window::sync_typing_ime(window, typing, cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (typing, window, cx);
     }
 
     /// A committed region ends the pre-selection helpers: the color loupe and
@@ -2316,32 +2347,50 @@ impl EntityInputHandler for OverlayView {
         cx.notify();
     }
 
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        if let Some(controller) = self.scroll_controller() {
+            return controller
+                .read(cx)
+                .scroll_annotations()?
+                .text_length_utf16();
+        }
+        self.session.read(cx).annotations().text_length_utf16()
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.typing(cx)
+    }
+
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if let Some(controller) = self.scroll_controller() {
             let (origin_y, scale, _, _) = controller.read(cx).scroll_annotation_state()?;
             let annotations = controller.read(cx).scroll_annotations()?;
-            let at = annotations.draft_origin()?;
-            let font_size = annotations.draft_style().map_or(16.0, |style| style.size);
             let origin = point(
-                element_bounds.origin.x + px(at[0]),
-                element_bounds.origin.y + px(at[1] - origin_y as f32 / scale),
+                element_bounds.origin.x,
+                element_bounds.origin.y - px(origin_y as f32 / scale),
             );
-            return Some(Bounds::new(origin, size(px(1.), px(font_size))));
+            return annotate::draft_text_bounds_for_range(
+                annotations,
+                range_utf16,
+                origin,
+                1.0,
+                window,
+            );
         }
-        let annotations = self.session.read(cx).annotations();
-        let at = annotations.draft_origin()?;
-        let font_size = annotations.draft_style().map_or(16.0, |style| style.size);
-        let origin = point(
-            element_bounds.origin.x + px(at[0]),
-            element_bounds.origin.y + px(at[1]),
-        );
-        Some(Bounds::new(origin, size(px(1.), px(font_size))))
+        let session = self.session.read(cx);
+        annotate::draft_text_bounds_for_range(
+            session.annotations(),
+            range_utf16,
+            element_bounds.origin,
+            1.0,
+            window,
+        )
     }
 
     fn character_index_for_point(
@@ -2436,8 +2485,10 @@ impl OverlayView {
             );
         };
         let Some(layer) = controller.read(cx).scroll_annotations().cloned() else {
+            self.sync_typing_window(false, window, cx);
             return div().into_any_element();
         };
+        self.sync_typing_window(layer.is_typing(), window, cx);
         let Some(snap) = controller.read(cx).scroll_snapshot() else {
             return div().into_any_element();
         };
@@ -2783,6 +2834,8 @@ impl Render for OverlayView {
             );
         }
         self.sync_style_controls(window, cx);
+        let typing = self.typing(cx);
+        self.sync_typing_window(typing, window, cx);
         let session = self.session.read(cx);
         let Some(frame) = session.frame(self.frame_ix) else {
             return div().into_any_element();
@@ -2875,7 +2928,6 @@ impl Render for OverlayView {
 
         // Shift is the multi-select modifier: holding it collects regions and
         // releasing it finishes, like Xnip's multiple-window capture.
-        let typing = self.typing(cx);
         let collect_session = self.session.clone();
         div()
             .id("capture-overlay")
@@ -3263,8 +3315,25 @@ mod macos_window {
 
     type ConstrainFn =
         unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
+    type WindowLevelFn = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> isize;
 
     static ORIGINAL: OnceLock<Imp> = OnceLock::new();
+
+    /// 实现 `NSTextInputClient` 可选方法 `- (NSInteger)windowLevel`：
+    /// `GPUIView` 继承自 `NSView` 且未实现该方法时，`NSTextInputContext` 会把
+    /// TSM 的 `kTSMDocumentWindowLevelPropertyTag` 留空，导致系统原生中文输入法
+    /// 把候选框放在默认层（20），被 27 层的全屏浮层遮挡。返回宿主窗口的真实
+    /// `level` 后，输入法会自动浮在浮层上方，浮层无需降到菜单栏（24）以下。
+    unsafe extern "C-unwind" fn view_window_level(this: &AnyObject, _selector: Sel) -> isize {
+        unsafe {
+            let window: *mut AnyObject = msg_send![this, window];
+            if window.is_null() {
+                0
+            } else {
+                msg_send![window, level]
+            }
+        }
+    }
 
     /// 全屏尺寸的帧原样返回，不被 AppKit 压到菜单栏下方；小窗（pin/录制条）仍走原约束。
     /// 创建阶段窗口尚未上屏，screen 为 nil，也要按所有屏幕的完整尺寸匹配，
@@ -3427,6 +3496,16 @@ mod macos_window {
         request_native_display(window, cx);
     }
 
+    pub fn ensure_application() {
+        let Some(app_class) = AnyClass::get(c"GPUIApplication") else {
+            log::warn!("GPUIApplication class not found before application()");
+            return;
+        };
+        unsafe {
+            let _: *mut AnyObject = msg_send![app_class, sharedApplication];
+        }
+    }
+
     pub fn set_window_level(window: &mut Window, level: isize) {
         let Some(native_window) = native_window(window) else {
             return;
@@ -3434,6 +3513,69 @@ mod macos_window {
         unsafe {
             let _: () = msg_send![native_window, setLevel: level];
         }
+    }
+
+    pub fn sync_typing_ime(window: &mut Window, typing: bool, cx: &mut App) {
+        let Some((native_view, native_window)) = native_view_and_window(window) else {
+            return;
+        };
+        let (retained_view, retained_window) = unsafe {
+            (
+                Retained::retain(native_view).expect("live overlay view"),
+                Retained::retain(native_window).expect("live overlay window"),
+            )
+        };
+        // Never call NSTextInputContext synchronously during Render::render:
+        // AppKit may invoke NSTextInputClient callbacks that re-enter GPUI.
+        cx.foreground_executor()
+            .spawn(async move {
+                let view_ptr = Retained::as_ptr(&retained_view).cast_mut();
+                let window_ptr = Retained::as_ptr(&retained_window).cast_mut();
+                unsafe {
+                    let visible: Bool = msg_send![window_ptr, isVisible];
+                    let attached_window: *mut AnyObject = msg_send![view_ptr, window];
+                    if visible == Bool::NO || attached_window != window_ptr {
+                        return;
+                    }
+                    let Some(context_class) = AnyClass::get(c"NSTextInputContext") else {
+                        return;
+                    };
+                    let input_context: *mut AnyObject = msg_send![view_ptr, inputContext];
+                    if input_context.is_null() {
+                        return;
+                    }
+                    let current: *mut AnyObject = msg_send![context_class, currentInputContext];
+                    if typing {
+                        let is_key: Bool = msg_send![window_ptr, isKeyWindow];
+                        if is_key == Bool::NO {
+                            return;
+                        }
+                        let first_responder: *mut AnyObject =
+                            msg_send![window_ptr, firstResponder];
+                        if first_responder != view_ptr {
+                            let _: Bool = msg_send![window_ptr, makeFirstResponder: view_ptr];
+                        }
+                        let current: *mut AnyObject =
+                            msg_send![context_class, currentInputContext];
+                        let has_marked: Bool = msg_send![view_ptr, hasMarkedText];
+                        if current == input_context && has_marked == Bool::NO {
+                            let _: () = msg_send![input_context, deactivate];
+                            let _: () = msg_send![input_context, activate];
+                        } else if current != input_context {
+                            let _: () = msg_send![input_context, activate];
+                        }
+                        let _: () = msg_send![input_context, invalidateCharacterCoordinates];
+                        let win_level: isize = msg_send![window_ptr, level];
+                        let ctx_level: isize = msg_send![input_context, windowLevel];
+                        log::info!(
+                            "overlay macOS IME sync: typing=true window_level={win_level} context_window_level={ctx_level}"
+                        );
+                    } else if current == input_context {
+                        let _: () = msg_send![input_context, discardMarkedText];
+                    }
+                }
+            })
+            .detach();
     }
 
     pub fn frontmost_other_app() -> Option<i32> {
@@ -3531,31 +3673,55 @@ mod macos_window {
         }
     }
 
-    /// GPUI 把浮层建成 titled 面板，AppKit 默认把它压到菜单栏下，再异步改 borderless 移回
-    /// 全屏就会闪一下。这里替换 GPUIPanel 的 constrainFrameRect:toScreen:，全屏帧从创建起就
-    /// 不被下压（titled 已无 chrome、level 27 盖住菜单栏），无需任何异步改样式。
+    /// 1. 替换 `GPUIPanel` 的 `constrainFrameRect:toScreen:`：GPUI 把浮层建成 titled
+    ///    面板，AppKit 默认把它压到菜单栏下，再异步改 borderless 移回全屏就会闪一下。
+    ///    替换后全屏帧从创建起就不被下压（titled 已无 chrome、level 27 盖住菜单栏）。
+    /// 2. 为 `GPUIView` 补充 `NSTextInputClient` 可选方法 `- (NSInteger)windowLevel`，
+    ///    把当前宿主窗口的 `level` 上报给 `NSTextInputContext` / TSM。
     pub fn install() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| unsafe {
-            let Some(class) = AnyClass::get(c"GPUIPanel") else {
+            if let Some(class) = AnyClass::get(c"GPUIPanel") {
+                let selector = sel!(constrainFrameRect:toScreen:);
+                if let Some(method) = class.instance_method(selector) {
+                    let _ = ORIGINAL.set(method.implementation());
+                    let types = ffi::method_getTypeEncoding(method);
+                    let imp =
+                        std::mem::transmute::<ConstrainFn, Imp>(constrain_frame_rect as ConstrainFn);
+                    ffi::class_replaceMethod(
+                        class as *const AnyClass as *mut AnyClass,
+                        selector,
+                        imp,
+                        types,
+                    );
+                    log::info!("constrain override installed on GPUIPanel");
+                } else {
+                    log::warn!("constrain override: constrainFrameRect method not found");
+                }
+            } else {
                 log::warn!("constrain override: GPUIPanel class not found");
-                return;
-            };
-            let selector = sel!(constrainFrameRect:toScreen:);
-            let Some(method) = class.instance_method(selector) else {
-                log::warn!("constrain override: constrainFrameRect method not found");
-                return;
-            };
-            let _ = ORIGINAL.set(method.implementation());
-            let types = ffi::method_getTypeEncoding(method);
-            let imp = std::mem::transmute::<ConstrainFn, Imp>(constrain_frame_rect as ConstrainFn);
-            ffi::class_replaceMethod(
-                class as *const AnyClass as *mut AnyClass,
-                selector,
-                imp,
-                types,
-            );
-            log::info!("constrain override installed on GPUIPanel");
+            }
+
+            if let Some(view_class) = AnyClass::get(c"GPUIView") {
+                let selector = sel!(windowLevel);
+                if view_class.instance_method(selector).is_none() {
+                    let imp = std::mem::transmute::<WindowLevelFn, Imp>(
+                        view_window_level as WindowLevelFn,
+                    );
+                    let added = ffi::class_addMethod(
+                        view_class as *const AnyClass as *mut AnyClass,
+                        selector,
+                        imp,
+                        c"q@:".as_ptr(),
+                    );
+                    log::info!(
+                        "NSTextInputClient windowLevel installed on GPUIView: added={}",
+                        added.as_bool()
+                    );
+                }
+            } else {
+                log::warn!("NSTextInputClient windowLevel: GPUIView class not found");
+            }
         });
     }
 }
@@ -3806,5 +3972,32 @@ mod tests {
         let clamped = clamp_toolbar_origin(point(px(700.), px(590.)), viewport, TOOLBAR_HEIGHT);
         assert_eq!(clamped.x, px(800. - TOOLBAR_WIDTH));
         assert_eq!(clamped.y, px(600. - TOOLBAR_HEIGHT));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_window_levels_stay_above_menu_bar_and_below_popup_menu() {
+        use super::{
+            FLOATING_WINDOW_LEVEL, OVERLAY_WINDOW_LEVEL, RECORDING_OUTLINE_WINDOW_LEVEL,
+        };
+
+        const {
+            assert!(24 < RECORDING_OUTLINE_WINDOW_LEVEL);
+            assert!(RECORDING_OUTLINE_WINDOW_LEVEL < FLOATING_WINDOW_LEVEL);
+            assert!(FLOATING_WINDOW_LEVEL < OVERLAY_WINDOW_LEVEL);
+            assert!(OVERLAY_WINDOW_LEVEL < 101);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_gpui_view_exposes_window_level_for_ime() {
+        super::macos_window::install();
+        let view_class = objc2::runtime::AnyClass::get(c"GPUIView")
+            .expect("GPUIView class should be registered by gpui-pre-macos");
+        assert!(
+            view_class.instance_method(objc2::sel!(windowLevel)).is_some(),
+            "GPUIView must implement NSTextInputClient windowLevel"
+        );
     }
 }

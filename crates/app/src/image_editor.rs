@@ -1546,27 +1546,29 @@ impl EntityInputHandler for ImageEditorView {
         cx.notify();
     }
 
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        self.annotations.text_length_utf16()
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.annotations.is_typing()
+    }
+
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range_utf16: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let bounds = self.canvas_bounds.get()?;
-        let at = self.annotations.draft_origin()?;
-        let font_size = self
-            .annotations
-            .draft_style()
-            .map_or(16.0, |style| style.size)
-            * self.zoom;
-        Some(Bounds::new(
-            point(
-                bounds.origin.x + px(at[0] * self.zoom),
-                bounds.origin.y + px(at[1] * self.zoom),
-            ),
-            size(px(1.), px(font_size)),
-        ))
+        annotate::draft_text_bounds_for_range(
+            &self.annotations,
+            range_utf16,
+            bounds.origin,
+            self.zoom,
+            window,
+        )
     }
 
     fn character_index_for_point(
