@@ -10,8 +10,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Bounds, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill, font,
-    point, px, rgb, size,
+    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, font, point, px, rgb, size,
 };
 use snapit_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb,
@@ -1491,6 +1491,15 @@ impl Layer {
         Some(byte_to_utf16(text, marked.start)..byte_to_utf16(text, marked.end))
     }
 
+    pub(crate) fn marked_byte_range(&self) -> Option<Range<usize>> {
+        let text = self.draft_text()?;
+        let marked = self.marked.as_ref()?;
+        let start = marked.start.min(text.len());
+        let end = marked.end.min(text.len());
+        (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
+            .then_some(start..end)
+    }
+
     /// 输入法提交或直接输入：替换 `range`（缺省为预编辑区，再缺省为末尾）。
     pub fn replace_text(&mut self, range: Option<Range<usize>>, new_text: &str) {
         self.splice_text(range, new_text, false);
@@ -1518,7 +1527,8 @@ impl Layer {
             .or_else(|| marked.map(|range| range.start.min(text.len())..range.end.min(text.len())))
             .unwrap_or(text.len()..text.len());
         text.replace_range(range.clone(), new_text);
-        self.marked = mark.then(|| range.start..range.start + new_text.len());
+        self.marked =
+            (mark && !new_text.is_empty()).then(|| range.start..range.start + new_text.len());
     }
 
     pub fn undo(&mut self) {
@@ -2089,13 +2099,20 @@ pub(crate) fn paint_layer_zoomed_clipped(
             Shape::Text { at, text, style } => {
                 let mut scaled = *style;
                 scaled.size *= zoom;
+                let active_draft = typing && ix == last;
+                let marked = if active_draft {
+                    layer.marked_byte_range()
+                } else {
+                    None
+                };
                 paint_gpui_text(
                     window,
                     cx,
                     origin,
                     z(*at),
                     text,
-                    typing && ix == last,
+                    marked,
+                    active_draft,
                     scaled,
                 );
             }
@@ -2506,12 +2523,98 @@ fn paint_gpui_pen(
     }
 }
 
+pub fn draft_text_bounds_for_range(
+    layer: &Layer,
+    range_utf16: Range<usize>,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &Window,
+) -> Option<Bounds<Pixels>> {
+    let at = layer.draft_origin()?;
+    let text = layer.draft_text()?;
+    let style = layer.draft_style()?;
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let font_size = px(style.size * zoom);
+    let line_height = font_size * 1.25;
+    let base = point(origin.x + px(at[0] * zoom), origin.y + px(at[1] * zoom));
+    if text.is_empty() {
+        return Some(Bounds::new(base, size(px(1.), line_height)));
+    }
+    let byte_range = utf16_range_to_byte(text, range_utf16);
+    let run = TextRun {
+        len: text.len(),
+        font: font(".SystemUIFont"),
+        color: Hsla::from(rgb(style.color)),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        font_size,
+        &[run],
+        None,
+    );
+    let start_x = line.x_for_index(byte_range.start);
+    let end_x = line.x_for_index(byte_range.end);
+    let width = (end_x - start_x).max(px(1.));
+    Some(Bounds::new(
+        point(base.x + start_x, base.y),
+        size(width, line_height),
+    ))
+}
+
+fn text_runs(shown: &str, marked: Option<Range<usize>>, color: Hsla) -> Vec<TextRun> {
+    let plain = |len: usize| TextRun {
+        len,
+        font: font(".SystemUIFont"),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    if let Some(range) = marked
+        && range.start < range.end
+        && range.end <= shown.len()
+        && shown.is_char_boundary(range.start)
+        && shown.is_char_boundary(range.end)
+    {
+        let mut runs = Vec::with_capacity(3);
+        if range.start > 0 {
+            runs.push(plain(range.start));
+        }
+        runs.push(TextRun {
+            len: range.len(),
+            font: font(".SystemUIFont"),
+            color,
+            background_color: None,
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: None,
+        });
+        if range.end < shown.len() {
+            runs.push(plain(shown.len() - range.end));
+        }
+        return runs;
+    }
+    vec![plain(shown.len())]
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_gpui_text(
     window: &mut Window,
     cx: &mut App,
     origin: Point<Pixels>,
     at: [f32; 2],
     text: &str,
+    marked: Option<Range<usize>>,
     caret: bool,
     style: Style,
 ) {
@@ -2523,18 +2626,15 @@ fn paint_gpui_text(
     } else {
         text
     };
-    let run = TextRun {
-        len: shown.len(),
-        font: font(".SystemUIFont"),
-        color: color.into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
+    let runs = text_runs(
+        shown,
+        if text.is_empty() { None } else { marked },
+        color.into(),
+    );
     let line = window.text_system().shape_line(
         SharedString::from(shown.to_string()),
         font_size,
-        &[run],
+        &runs,
         None,
     );
     // The frame is drawn under the glyphs and only while this draft is being
@@ -3781,6 +3881,39 @@ mod tests {
         layer.commit();
         assert_eq!(layer.committed().len(), 1);
         assert!(layer.draft_text().is_none());
+    }
+
+    #[test]
+    fn ime_empty_marked_text_clears_marked_range() {
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Text);
+        layer.pointer_down(1.0, 1.0);
+        layer.replace_and_mark_text(None, "ni");
+        assert_eq!(layer.marked_text_range(), Some(0..2));
+        assert_eq!(layer.marked_byte_range(), Some(0..2));
+        layer.replace_and_mark_text(None, "");
+        assert_eq!(layer.draft_text(), Some(""));
+        assert_eq!(layer.marked_text_range(), None);
+        assert_eq!(layer.marked_byte_range(), None);
+    }
+
+    #[test]
+    fn text_runs_underlines_marked_slice_only() {
+        let color = Hsla::from(rgb(0xEF4444));
+        let runs = text_runs("你好nihao", Some(6..11), color);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].len, 6);
+        assert!(runs[0].underline.is_none());
+        assert_eq!(runs[1].len, 5);
+        assert!(runs[1].underline.is_some());
+
+        let plain_empty = text_runs("你好", Some(3..3), color);
+        assert_eq!(plain_empty.len(), 1);
+        assert!(plain_empty[0].underline.is_none());
+
+        let plain_invalid = text_runs("你好", Some(1..4), color);
+        assert_eq!(plain_invalid.len(), 1);
+        assert!(plain_invalid[0].underline.is_none());
     }
 
     fn rect(layer: &mut Layer, from: (f32, f32), to: (f32, f32)) {
