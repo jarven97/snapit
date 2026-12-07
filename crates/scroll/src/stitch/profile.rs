@@ -81,36 +81,69 @@ impl FrameProfile {
         let mut row_vert_grad = vec![0.0_f32; h];
         let mut row_edge_columns = vec![0u32; h];
 
-        for y in 0..h {
-            let row_off = y * w * 4;
-            let dst_start = y * fine_w;
-            let mut prev_l = 0i32;
-            let mut grad_sum = 0u32;
-            let mut vert_sum = 0u32;
-            let mut edge_columns = 0u32;
-            for (ix, x) in interior.clone().step_by(fine_step).enumerate() {
-                let p = row_off + x * 4;
-                let l = luma(raw[p], raw[p + 1], raw[p + 2]);
-                fine_luma[dst_start + ix] = l;
-                if y > 0 {
-                    vert_sum += u32::from(l.abs_diff(fine_luma[dst_start - fine_w + ix]));
-                }
-                if ix > 0 {
-                    let delta = (i32::from(l) - prev_l).unsigned_abs();
-                    grad_sum += delta;
-                    if delta >= 12 {
-                        edge_columns += 1;
+        let extract_band = |y_start: usize,
+                            luma_band: &mut [u8],
+                            grad_band: &mut [f32],
+                            edge_band: &mut [u32]| {
+            let rows = grad_band.len();
+            let src_step = fine_step * 4;
+            let first_px_off = interior.start * 4;
+            for dy in 0..rows {
+                let y = y_start + dy;
+                let row_off = y * w * 4 + first_px_off;
+                let dst_row = &mut luma_band[dy * fine_w..(dy + 1) * fine_w];
+                let mut prev_l = 0i32;
+                let mut grad_sum = 0u32;
+                let mut edge_columns = 0u32;
+                let mut p = row_off;
+                for (ix, slot) in dst_row.iter_mut().enumerate() {
+                    let l = luma(raw[p], raw[p + 1], raw[p + 2]);
+                    *slot = l;
+                    if ix > 0 {
+                        let delta = (i32::from(l) - prev_l).unsigned_abs();
+                        grad_sum += delta;
+                        if delta >= 12 {
+                            edge_columns += 1;
+                        }
                     }
+                    prev_l = i32::from(l);
+                    p += src_step;
                 }
-                prev_l = i32::from(l);
+                edge_band[dy] = edge_columns;
+                if fine_w > 1 {
+                    grad_band[dy] = grad_sum as f32 / (fine_w - 1) as f32;
+                }
             }
-            row_edge_columns[y] = edge_columns;
-            if y > 0 {
-                row_vert_grad[y] = vert_sum as f32 / fine_w as f32;
-            }
-            if fine_w > 1 {
-                row_grad[y] = grad_sum as f32 / (fine_w - 1) as f32;
-            }
+        };
+
+        if h >= 256 {
+            let threads = std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(4)
+                .clamp(2, 8);
+            let rows_per_band = h.div_ceil(threads).max(1);
+            std::thread::scope(|scope| {
+                for (band_idx, ((luma_band, grad_band), edge_band)) in fine_luma
+                    .chunks_mut(rows_per_band * fine_w)
+                    .zip(row_grad.chunks_mut(rows_per_band))
+                    .zip(row_edge_columns.chunks_mut(rows_per_band))
+                    .enumerate()
+                {
+                    let y_start = band_idx * rows_per_band;
+                    scope.spawn(move || {
+                        extract_band(y_start, luma_band, grad_band, edge_band);
+                    });
+                }
+            });
+        } else {
+            extract_band(0, &mut fine_luma, &mut row_grad, &mut row_edge_columns);
+        }
+
+        let inv_fine_w = 1.0_f32 / fine_w as f32;
+        for y in 1..h {
+            let prev = &fine_luma[(y - 1) * fine_w..y * fine_w];
+            let curr = &fine_luma[y * fine_w..(y + 1) * fine_w];
+            row_vert_grad[y] = slice_sad_u8(prev, curr) as f32 * inv_fine_w;
         }
 
         let coarse_w = fine_w.div_ceil(COARSE_STRIDE).max(1);
