@@ -5,66 +5,52 @@ use snapit_capture::{
 };
 use snapit_store::{ArrowPath, ArrowStyle};
 use tiny_skia::{
-    FillRule, IntSize, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap,
-    Stroke, Transform,
+    FillRule, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap, Stroke,
+    Transform,
 };
 
 use super::arrow::*;
 use super::mosaic::{pixelate, pixelate_hdr};
 use super::{DIGITS, Shape, Style, WHITE, scaled_aabb};
 
-/// Rasterize committed shapes onto a cropped RGBA bitmap.
+/// Rasterize committed shapes onto a cropped RGBA bitmap using a tight
+/// dirty-rect overlay so large canvases do not clone or scan untouched pixels.
 pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
     if shapes.is_empty() {
         return;
     }
     let scale = scale.max(0.01);
-    let Some(mut pixmap) = pixmap_from_rgba(image) else {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
         return;
-    };
-    for shape in shapes {
-        match shape {
-            Shape::Mosaic { from, to, style } => {
-                let (x, y, w, h) = scaled_aabb(*from, *to, scale);
-                let block = (style.size * scale).round().max(2.0) as u32;
-                let width = pixmap.width();
-                let height = pixmap.height();
-                pixelate(pixmap.data_mut(), width, height, (x, y, w, h), block);
-            }
-            Shape::Rect { from, to, style } => stroke_rect(&mut pixmap, *from, *to, scale, *style),
-            Shape::Arrow {
-                from,
-                to,
-                bends,
-                arrow_style,
-                arrow_path,
-                style,
-            } => stroke_arrow(
-                &mut pixmap,
-                *from,
-                bends,
-                *to,
-                *arrow_style,
-                *arrow_path,
-                scale,
-                *style,
-            ),
-            // A straight line is a two-point pen stroke: same round caps and
-            // width handling in both the baked and the live renderers.
-            Shape::Line { from, to, style } => {
-                stroke_pen(&mut pixmap, &[*from, *to], scale, *style)
-            }
-            Shape::Pen { points, style } => stroke_pen(&mut pixmap, points, scale, *style),
-            Shape::Text { at, text, style } => {
-                draw_text(&mut pixmap, *at, text, scale, style.size, rgba(style.color))
-            }
-            Shape::Step { at, number, style } => {
-                draw_step(&mut pixmap, *at, *number, scale, style.size, style.color)
-            }
-        }
     }
-    if let Some(baked) = rgba_from_pixmap(pixmap) {
-        *image = baked;
+    let bounds = vector_pixel_bounds(shapes, scale, width, height);
+    let mut layer = bounds.and_then(|rect| Pixmap::new(rect.width, rect.height));
+    let mut has_vector = false;
+    for shape in shapes {
+        if let Shape::Mosaic { from, to, style } = shape {
+            if has_vector
+                && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
+            {
+                composite_pixmap_over_rgba(image, layer, bounds);
+                layer.fill(tiny_skia::Color::TRANSPARENT);
+                has_vector = false;
+            }
+            let (x, y, w, h) = scaled_aabb(*from, *to, scale);
+            let block = (style.size * scale).round().max(2.0) as u32;
+            pixelate(image.as_mut(), width, height, (x, y, w, h), block);
+            continue;
+        }
+        let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {
+            continue;
+        };
+        draw_vector_shape(layer, shape, bounds, scale);
+        has_vector = true;
+    }
+    if has_vector
+        && let (Some(layer), Some(bounds)) = (layer.as_ref(), bounds)
+    {
+        composite_pixmap_over_rgba(image, layer, bounds);
     }
 }
 
@@ -145,7 +131,8 @@ pub(crate) fn bake_strip(
     Ok(image::imageops::crop_imm(&strip, 0, offset, source.width(), rows).to_image())
 }
 
-/// Bake annotations into linear HDR samples without an 8-bit intermediate.
+/// Bake annotations into linear HDR samples without an 8-bit intermediate,
+/// allocating only the dirty rect covered by vector shapes.
 pub fn bake_hdr(
     image: HdrImage,
     shapes: &[Shape],
@@ -159,18 +146,17 @@ pub fn bake_hdr(
     let height = image.height();
     let reference_white = image.reference_white_nits();
     let sdr_white = image.sdr_white_nits();
-    let Some(mut layer) = Pixmap::new(width, height) else {
-        return Err("cannot allocate HDR annotation layer".to_string());
-    };
-    let bounds = PixelRect {
-        x: 0,
-        y: 0,
-        width,
-        height,
+    let bounds = vector_pixel_bounds(shapes, scale, width, height);
+    let mut layer = match bounds {
+        Some(rect) => Some(
+            Pixmap::new(rect.width, rect.height)
+                .ok_or_else(|| "cannot allocate HDR annotation layer".to_string())?,
+        ),
+        None => None,
     };
     let mut raw = image.into_bytes();
     let mut has_vector = false;
-    let flush_vector = |layer: &mut Pixmap, raw: &mut [u8]| {
+    let flush_vector = |layer: &mut Pixmap, bounds: PixelRect, raw: &mut [u8]| {
         blend_hdr_srgb(
             raw,
             width,
@@ -200,8 +186,10 @@ pub fn bake_hdr(
     };
     for shape in shapes {
         if let Shape::Mosaic { from, to, style } = shape {
-            if has_vector {
-                flush_vector(&mut layer, &mut raw);
+            if has_vector
+                && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
+            {
+                flush_vector(layer, bounds, &mut raw);
                 has_vector = false;
             }
             let (x, y, w, h) = scaled_aabb(*from, *to, scale);
@@ -209,41 +197,156 @@ pub fn bake_hdr(
             pixelate_hdr(&mut raw, width, height, (x, y, w, h), block);
             continue;
         }
+        let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {
+            continue;
+        };
+        draw_vector_shape(layer, shape, bounds, scale);
         has_vector = true;
-        match shape {
-            Shape::Rect { from, to, style } => stroke_rect(&mut layer, *from, *to, scale, *style),
-            Shape::Arrow {
-                from,
-                to,
-                bends,
-                arrow_style,
-                arrow_path,
-                style,
-            } => stroke_arrow(
-                &mut layer,
-                *from,
-                bends,
-                *to,
-                *arrow_style,
-                *arrow_path,
-                scale,
-                *style,
-            ),
-            Shape::Line { from, to, style } => stroke_pen(&mut layer, &[*from, *to], scale, *style),
-            Shape::Pen { points, style } => stroke_pen(&mut layer, points, scale, *style),
-            Shape::Text { at, text, style } => {
-                draw_text(&mut layer, *at, text, scale, style.size, rgba(style.color))
-            }
-            Shape::Step { at, number, style } => {
-                draw_step(&mut layer, *at, *number, scale, style.size, style.color)
-            }
-            Shape::Mosaic { .. } => unreachable!(),
-        }
     }
-    if has_vector {
-        flush_vector(&mut layer, &mut raw);
+    if has_vector
+        && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
+    {
+        flush_vector(layer, bounds, &mut raw);
     }
     Ok(HdrImage::new(width, height, raw, reference_white).with_sdr_white(sdr_white))
+}
+
+fn vector_pixel_bounds(shapes: &[Shape], scale: f32, width: u32, height: u32) -> Option<PixelRect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for shape in shapes {
+        if matches!(shape, Shape::Mosaic { .. }) {
+            continue;
+        }
+        let (x, y, w, h) = shape.bounds();
+        let (x0, y0, x1, y1) = match shape {
+            Shape::Text { at, text, style } => {
+                let font_px = (style.size * scale).max(8.0);
+                let est_w = (text.chars().count() as f32 * font_px * 1.5).max(font_px * 2.0);
+                let pad = font_px * 1.5;
+                (
+                    at[0] * scale - pad,
+                    at[1] * scale - pad,
+                    at[0] * scale + est_w + pad,
+                    at[1] * scale + font_px * 2.5 + pad,
+                )
+            }
+            _ => {
+                let pad = (shape.style().size * scale).max(4.0) + 16.0;
+                (
+                    x * scale - pad,
+                    y * scale - pad,
+                    (x + w) * scale + pad,
+                    (y + h) * scale + pad,
+                )
+            }
+        };
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    }
+    if !min_x.is_finite() {
+        return None;
+    }
+    let x0 = (min_x.floor() as i64).clamp(0, i64::from(width)) as u32;
+    let y0 = (min_y.floor() as i64).clamp(0, i64::from(height)) as u32;
+    let x1 = (max_x.ceil() as i64).clamp(0, i64::from(width)) as u32;
+    let y1 = (max_y.ceil() as i64).clamp(0, i64::from(height)) as u32;
+    (x1 > x0 && y1 > y0).then_some(PixelRect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale: f32) {
+    let mut local = shape.clone();
+    local.shift(-(bounds.x as f32) / scale, -(bounds.y as f32) / scale);
+    match &local {
+        Shape::Rect { from, to, style } => stroke_rect(layer, *from, *to, scale, *style),
+        Shape::Arrow {
+            from,
+            to,
+            bends,
+            arrow_style,
+            arrow_path,
+            style,
+        } => stroke_arrow(
+            layer,
+            *from,
+            bends,
+            *to,
+            *arrow_style,
+            *arrow_path,
+            scale,
+            *style,
+        ),
+        // A straight line is a two-point pen stroke: same round caps and
+        // width handling in both the baked and the live renderers.
+        Shape::Line { from, to, style } => stroke_pen(layer, &[*from, *to], scale, *style),
+        Shape::Pen { points, style } => stroke_pen(layer, points, scale, *style),
+        Shape::Text { at, text, style } => {
+            draw_text(layer, *at, text, scale, style.size, rgba(style.color))
+        }
+        Shape::Step { at, number, style } => {
+            draw_step(layer, *at, *number, scale, style.size, style.color)
+        }
+        Shape::Mosaic { .. } => unreachable!(),
+    }
+}
+
+fn composite_pixmap_over_rgba(image: &mut RgbaImage, layer: &Pixmap, bounds: PixelRect) {
+    let img_w = image.width() as usize;
+    let dst_raw: &mut [u8] = image.as_mut();
+    let src_raw = layer.data();
+    let bw = bounds.width as usize;
+    let bh = bounds.height as usize;
+    let bx = bounds.x as usize;
+    let by = bounds.y as usize;
+    for row in 0..bh {
+        let src_row = &src_raw[row * bw * 4..(row + 1) * bw * 4];
+        let dst_start = ((by + row) * img_w + bx) * 4;
+        let dst_row = &mut dst_raw[dst_start..dst_start + bw * 4];
+        for (dst, src) in dst_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src_row.as_chunks::<4>().0)
+        {
+            let sa = u16::from(src[3]);
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                *dst = [src[0], src[1], src[2], 255];
+                continue;
+            }
+            let da = u16::from(dst[3]);
+            let inv = 255 - sa;
+            if da == 255 {
+                dst[0] = (u16::from(src[0]) + (u16::from(dst[0]) * inv + 127) / 255).min(255) as u8;
+                dst[1] = (u16::from(src[1]) + (u16::from(dst[1]) * inv + 127) / 255).min(255) as u8;
+                dst[2] = (u16::from(src[2]) + (u16::from(dst[2]) * inv + 127) / 255).min(255) as u8;
+                dst[3] = 255;
+            } else {
+                let out_a = (sa + (da * inv + 127) / 255).min(255);
+                if out_a == 0 {
+                    *dst = [0, 0, 0, 0];
+                    continue;
+                }
+                for c in 0..3 {
+                    let d_pm = (u16::from(dst[c]) * da + 127) / 255;
+                    let out_pm = u16::from(src[c]) + (d_pm * inv + 127) / 255;
+                    dst[c] = ((out_pm * 255 + out_a / 2) / out_a).min(255) as u8;
+                }
+                dst[3] = out_a as u8;
+            }
+        }
+    }
 }
 
 pub(crate) fn shift_shapes(shapes: &[Shape], dx: f32, dy: f32) -> Vec<Shape> {
@@ -732,34 +835,6 @@ fn blend_over(dest: &mut [u8], src: [u8; 4], cover: u8) {
     dest[3] = (a + dest[3] as u16 * ia / 255) as u8;
 }
 
-fn pixmap_from_rgba(image: &RgbaImage) -> Option<Pixmap> {
-    let size = IntSize::from_wh(image.width(), image.height())?;
-    let mut data = image.as_raw().clone();
-    for px in data.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a != 255 {
-            px[0] = ((px[0] as u16 * a as u16) / 255) as u8;
-            px[1] = ((px[1] as u16 * a as u16) / 255) as u8;
-            px[2] = ((px[2] as u16 * a as u16) / 255) as u8;
-        }
-    }
-    Pixmap::from_vec(data, size)
-}
-
-fn rgba_from_pixmap(pixmap: Pixmap) -> Option<RgbaImage> {
-    let width = pixmap.width();
-    let height = pixmap.height();
-    let mut data = pixmap.take();
-    for px in data.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a > 0 && a < 255 {
-            px[0] = ((px[0] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
-            px[1] = ((px[1] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
-            px[2] = ((px[2] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
-        }
-    }
-    RgbaImage::from_raw(width, height, data)
-}
 
 fn annotation_font() -> Option<&'static fontdue::Font> {
     static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
