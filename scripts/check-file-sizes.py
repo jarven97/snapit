@@ -18,7 +18,6 @@ LEGACY_CAPS: dict[str, int] = {
     "crates/scroll/src/stitch/mod.rs": 2275,
     "crates/scroll/src/lib.rs": 2196,
     "crates/scroll/src/stitch/tests.rs": 2062,
-    "crates/recorder/src/pointer.rs": 1963,
     "crates/app/src/annotate/mod.rs": 1786,
     "crates/app/src/updater/mod.rs": 1708,
     "crates/app/src/annotate/tests.rs": 1631,
