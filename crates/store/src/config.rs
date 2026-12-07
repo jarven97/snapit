@@ -268,39 +268,56 @@ pub enum ArrowStyle {
     /// Uniform shaft with a solid triangular head.
     #[default]
     Classic,
+    /// Uniform shaft with a hollow stroked triangular head.
+    Hollow,
     /// Single filled polygon tapering from a thin tail to a wide head.
     Tapered,
+    /// Uniform shaft with a notched barbed solid head.
+    Barbed,
     /// Uniform shaft with an open V-shaped chevron head.
     Open,
     /// Dashed shaft with a solid triangular head.
     Dashed,
+    /// Solid circular anchor at the start and a solid triangular head at the end.
+    Dot,
     /// Uniform shaft with solid triangular heads on both ends.
     Double,
+    /// Uniform shaft with hollow stroked triangular heads on both ends.
+    HollowDouble,
 }
 
 impl ArrowStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Classic,
+        Self::Hollow,
         Self::Tapered,
+        Self::Barbed,
         Self::Open,
         Self::Dashed,
+        Self::Dot,
         Self::Double,
+        Self::HollowDouble,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Classic => "classic",
+            Self::Hollow => "hollow",
             Self::Tapered => "tapered",
+            Self::Barbed => "barbed",
             Self::Open => "open",
             Self::Dashed => "dashed",
+            Self::Dot => "dot",
             Self::Double => "double",
+            Self::HollowDouble => "hollowdouble",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
         Self::ALL
             .into_iter()
-            .find(|style| style.as_str() == value.trim().to_ascii_lowercase())
+            .find(|style| style.as_str() == normalized)
     }
 }
 
