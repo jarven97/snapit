@@ -533,25 +533,29 @@ fn average_buf(data: &[u8], width: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> [
 fn average_rgba(image: &RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32) -> [u8; 4] {
     let w = image.width() as i32;
     let h = image.height() as i32;
-    let x0 = x0.clamp(0, w);
-    let y0 = y0.clamp(0, h);
-    let x1 = x1.clamp(x0, w);
-    let y1 = y1.clamp(y0, h);
-    let mut sum = [0u64; 4];
-    let mut n = 0u64;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let p = image.get_pixel(x as u32, y as u32).0;
-            sum[0] += p[0] as u64;
-            sum[1] += p[1] as u64;
-            sum[2] += p[2] as u64;
-            sum[3] += p[3] as u64;
-            n += 1;
-        }
-    }
-    if n == 0 {
+    let x0 = x0.clamp(0, w) as usize;
+    let y0 = y0.clamp(0, h) as usize;
+    let x1 = x1.clamp(x0 as i32, w) as usize;
+    let y1 = y1.clamp(y0 as i32, h) as usize;
+    let cols = x1 - x0;
+    let rows = y1 - y0;
+    if cols == 0 || rows == 0 {
         return [0, 0, 0, 255];
     }
+    let stride = w as usize * 4;
+    let raw = image.as_raw();
+    let mut sum = [0u64; 4];
+    for y in y0..y1 {
+        let start = y * stride + x0 * 4;
+        let (pixels, _) = raw[start..start + cols * 4].as_chunks::<4>();
+        for p in pixels {
+            sum[0] += u64::from(p[0]);
+            sum[1] += u64::from(p[1]);
+            sum[2] += u64::from(p[2]);
+            sum[3] += u64::from(p[3]);
+        }
+    }
+    let n = (cols * rows) as u64;
     [
         (sum[0] / n) as u8,
         (sum[1] / n) as u8,
