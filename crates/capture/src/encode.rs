@@ -201,7 +201,7 @@ fn write_pq_band(
     for (row, line) in band.chunks_mut(row_bytes).enumerate() {
         let src_start = (first_row + row) * row_bytes;
         let src_line = &raw[src_start..src_start + row_bytes];
-        for (dst, src) in line.chunks_exact_mut(6).zip(src_line.chunks_exact(6)) {
+        for (dst, src) in line.as_chunks_mut::<6>().0.iter_mut().zip(src_line.as_chunks::<6>().0) {
             let r = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[0], src[1]]));
             let g = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[2], src[3]]));
             let b = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[4], src[5]]));

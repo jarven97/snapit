@@ -75,10 +75,6 @@ pub(crate) fn display_bgra(monitor: &Monitor) -> Result<RgbaImage> {
         raw[..total_bytes].to_vec()
     } else {
         let mut pixels = Vec::with_capacity(total_bytes);
-        // SAFETY: every byte in `0..total_bytes` is initialized row-by-row below.
-        unsafe {
-            pixels.set_len(total_bytes);
-        }
         pack_strided_rows(raw, &mut pixels, row_bytes, height, stride);
         pixels
     };
@@ -86,10 +82,10 @@ pub(crate) fn display_bgra(monitor: &Monitor) -> Result<RgbaImage> {
         .ok_or_else(|| anyhow!("BGRA buffer is the wrong size"))
 }
 
-fn pack_strided_rows(src: &[u8], dst: &mut [u8], row_bytes: usize, height: usize, stride: usize) {
-    for (row, out) in dst.chunks_exact_mut(row_bytes).enumerate().take(height) {
+fn pack_strided_rows(src: &[u8], dst: &mut Vec<u8>, row_bytes: usize, height: usize, stride: usize) {
+    for row in 0..height {
         let at = row * stride;
-        out.copy_from_slice(&src[at..at + row_bytes]);
+        dst.extend_from_slice(&src[at..at + row_bytes]);
     }
 }
 

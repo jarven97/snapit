@@ -12,6 +12,7 @@ use super::arrow::{
 use super::paint::gpui_pt;
 use super::Style;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_gpui_arrow(
     window: &mut Window,
     origin: Point<Pixels>,
