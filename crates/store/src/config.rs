@@ -130,6 +130,9 @@ pub struct CaptureConfig {
     /// Draw a soft drop shadow around the selection to separate it further
     /// from the dimmed background.
     pub selection_shadow: bool,
+    /// Customizable screenshot toolbar layout.
+    #[serde(default)]
+    pub toolbar: crate::ToolbarConfig,
 }
 
 impl CaptureConfig {
@@ -151,6 +154,7 @@ impl Default for CaptureConfig {
             element_snap: true,
             mask_opacity: 45,
             selection_shadow: true,
+            toolbar: crate::ToolbarConfig::default(),
         }
     }
 }
@@ -1450,6 +1454,7 @@ impl Config {
         {
             self.capture.save_dir = None;
         }
+        self.capture.toolbar.sanitize();
         self.annotations.sanitize();
         self.watermark.sanitize();
     }
