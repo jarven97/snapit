@@ -15,7 +15,6 @@ DEFAULT_MAX_LINES = 800
 
 # Ratchet caps for existing large files. Lower these as files are split further.
 LEGACY_CAPS: dict[str, int] = {
-    "crates/app/src/updater/mod.rs": 1708,
     "crates/store/src/history.rs": 1455,
     "crates/app/src/scroll_bar.rs": 1343,
     "crates/recorder/src/lib.rs": 1292,
