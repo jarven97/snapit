@@ -9,10 +9,13 @@ use std::{
 };
 
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
     color_picker::{ColorPickerEvent, ColorPickerState},
+    popover::Popover,
     slider::{SliderEvent, SliderState, SliderValue},
     toolbar::Toolbar,
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, ClipboardItem, Context,
@@ -34,7 +37,9 @@ use crate::settings::AppSettings;
 use gpui_kit::assets::IconName as LucideIcon;
 use snapit_capture::RgbaImage;
 use snapit_recorder::RecordFormat;
-use snapit_store::{AnnotationTool, WatermarkPreset, WatermarkTarget};
+use snapit_store::{
+    AnnotationTool, ToolbarItem, ToolbarSlot, WatermarkPreset, WatermarkTarget,
+};
 
 const CONTEXT: &str = "SnapItOverlay";
 const TYPING_CONTEXT: &str = "SnapItOverlayTyping";
@@ -1496,6 +1501,58 @@ impl OverlayView {
             .unwrap_or_else(|| toolbar_origin(selection, viewport, toolbar_size.height.as_f32()))
     }
 
+    fn trigger_toolbar_item(
+        &mut self,
+        item: ToolbarItem,
+        anim_format: RecordFormat,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = item.as_annotation_tool() {
+            let tool = crate::annotate::Tool::from_key(key);
+            let same = self.session.read(cx).annotations().tool() == tool
+                && self.session.read(cx).annotations().selected().is_none();
+            self.session.update(cx, |session, cx| {
+                session.deselect_annotation(cx);
+                session.set_annotation_tool(tool, cx);
+            });
+            self.style_open = if same { !self.style_open } else { true };
+            cx.notify();
+            return;
+        }
+        match item {
+            ToolbarItem::Undo => {
+                self.style_open = false;
+                self.session
+                    .update(cx, |session, cx| session.undo_annotations(cx));
+            }
+            ToolbarItem::Clear => {
+                self.style_open = false;
+                self.session
+                    .update(cx, |session, cx| session.clear_annotations(cx));
+            }
+            ToolbarItem::Scroll => self.request(SessionCommand::Scroll, cx),
+            ToolbarItem::RecordAnimation => {
+                self.request(SessionCommand::Record(anim_format), cx)
+            }
+            ToolbarItem::RecordVideo => {
+                self.request(SessionCommand::Record(RecordFormat::Mp4), cx)
+            }
+            ToolbarItem::Edit => self.request(SessionCommand::Edit, cx),
+            ToolbarItem::Ocr => self.request(SessionCommand::Recognize, cx),
+            ToolbarItem::Pin => self.request(SessionCommand::Pin, cx),
+            ToolbarItem::Save => self.request(SessionCommand::Save, cx),
+            ToolbarItem::Cancel => self.request(SessionCommand::Cancel, cx),
+            ToolbarItem::Copy => self.request(SessionCommand::Copy, cx),
+            ToolbarItem::Rect
+            | ToolbarItem::Arrow
+            | ToolbarItem::Line
+            | ToolbarItem::Pen
+            | ToolbarItem::Mosaic
+            | ToolbarItem::Text
+            | ToolbarItem::Step => {}
+        }
+    }
+
     fn render_toolbar(
         &self,
         selection: Bounds<Pixels>,
@@ -1595,10 +1652,22 @@ impl OverlayView {
                         .inset_0()
                         .size_full(),
                     )
-                    .child(
-                        Toolbar::new("selection-actions")
-                            .when(multi, |this| {
-                                this.content(
+                    .child({
+                        let toolbar_config = AppSettings::get(cx).capture.toolbar.clone();
+                        let anim_format = crate::controller::last_animation_format(cx);
+                        let anim_label = crate::controller::format_label(anim_format);
+                        let overflow_items: Vec<ToolbarItem> = toolbar_config
+                            .hidden
+                            .iter()
+                            .copied()
+                            .filter(|item| !multi || !item.is_annotation_related())
+                            .collect();
+                        let mut toolbar = Toolbar::new("selection-actions");
+                        let mut has_rendered_item = false;
+                        let mut pending_divider = false;
+                        if multi {
+                            toolbar = toolbar
+                                .content(
                                     div()
                                         .px_2()
                                         .text_xs()
@@ -1607,158 +1676,158 @@ impl OverlayView {
                                             t!("overlay.multi_selected", count = count).to_string(),
                                         ),
                                 )
-                                .content(capture_toolbar::toolbar_divider(&theme))
-                            })
-                            .when(!multi, |this| {
-                                let select_overlay = overlay.clone();
-                                let undo_overlay = overlay.clone();
-                                let clear_overlay = overlay.clone();
-                                let annotation_config = &AppSettings::get(cx).annotations;
-                                let this = capture_toolbar::append_annotation_tools(
-                                    this,
-                                    "sel",
-                                    annotation_config,
-                                    Some(current),
-                                    can_undo,
-                                    false,
-                                    &theme,
-                                    move |tool, _, _, cx| {
-                                        select_overlay.update(cx, |this, cx| {
-                                            let same = this.session.read(cx).annotations().tool()
-                                                == tool
-                                                && this
-                                                    .session
-                                                    .read(cx)
-                                                    .annotations()
-                                                    .selected()
-                                                    .is_none();
-                                            this.session.update(cx, |session, cx| {
-                                                session.deselect_annotation(cx);
-                                                session.set_annotation_tool(tool, cx);
-                                            });
-                                            this.style_open =
-                                                if same { !this.style_open } else { true };
-                                            cx.notify();
+                                .content(capture_toolbar::toolbar_divider(&theme));
+                        }
+                        for &slot in &toolbar_config.slots {
+                            match slot {
+                                ToolbarSlot::Divider => {
+                                    if has_rendered_item {
+                                        pending_divider = true;
+                                    }
+                                }
+                                ToolbarSlot::More => {
+                                    if !toolbar_config.show_more || overflow_items.is_empty() {
+                                        continue;
+                                    }
+                                    if pending_divider {
+                                        toolbar = toolbar
+                                            .content(capture_toolbar::toolbar_divider(&theme));
+                                        pending_divider = false;
+                                    }
+                                    let overflow_active = !multi
+                                        && overflow_items.iter().any(|item| {
+                                            item.as_annotation_tool().is_some_and(|k| {
+                                                crate::annotate::Tool::from_key(k) == current
+                                            })
                                         });
-                                    },
-                                    move |_, _, cx| {
-                                        undo_overlay.update(cx, |this, cx| {
-                                            this.style_open = false;
-                                            this.session.update(cx, |session, cx| {
-                                                session.undo_annotations(cx)
-                                            });
+                                    let trigger = capture_toolbar::toolbar_button(
+                                        "sel-more-tools-btn",
+                                        LucideIcon::Ellipsis,
+                                        t!("overlay.tool.more").to_string(),
+                                        overflow_active,
+                                        false,
+                                    );
+                                    let more_overlay = overlay.clone();
+                                    let more_items = overflow_items.clone();
+                                    let more_anim_label = anim_label.clone();
+                                    let popover = Popover::new("sel-more-tools")
+                                        .trigger(trigger)
+                                        .content(move |_, _, cx| {
+                                            let popover_entity = cx.entity().clone();
+                                            let mut list = v_flex()
+                                                .gap_0p5()
+                                                .min_w(px(144.))
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                });
+                                            for &item in &more_items {
+                                                let disabled = match item {
+                                                    ToolbarItem::Undo | ToolbarItem::Clear => !can_undo,
+                                                    ToolbarItem::Scroll
+                                                    | ToolbarItem::RecordAnimation
+                                                    | ToolbarItem::RecordVideo => multi || composed,
+                                                    _ => false,
+                                                };
+                                                let selected = !multi
+                                                    && item.as_annotation_tool().is_some_and(|k| {
+                                                        crate::annotate::Tool::from_key(k) == current
+                                                    });
+                                                let label = capture_toolbar::toolbar_item_label(
+                                                    item,
+                                                    Some(more_anim_label.as_str()),
+                                                );
+                                                let more_overlay = more_overlay.clone();
+                                                let popover_entity = popover_entity.clone();
+                                                list = list.child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "sel-more-{}",
+                                                        item.as_str()
+                                                    )))
+                                                    .small()
+                                                    .ghost()
+                                                    .w_full()
+                                                    .justify_start()
+                                                    .icon(capture_toolbar::toolbar_item_icon(item))
+                                                    .label(label)
+                                                    .selected(selected)
+                                                    .disabled(disabled)
+                                                    .on_click(move |_, window, cx| {
+                                                        more_overlay.update(cx, |this, cx| {
+                                                            this.trigger_toolbar_item(
+                                                                item,
+                                                                anim_format,
+                                                                cx,
+                                                            )
+                                                        });
+                                                        popover_entity.update(cx, |state, cx| {
+                                                            state.dismiss(window, cx)
+                                                        });
+                                                    }),
+                                                );
+                                            }
+                                            list
                                         });
-                                    },
-                                    move |_, _, cx| {
-                                        clear_overlay.update(cx, |this, cx| {
-                                            this.style_open = false;
-                                            this.session.update(cx, |session, cx| {
-                                                session.clear_annotations(cx)
-                                            });
+                                    toolbar = toolbar.content(popover);
+                                    has_rendered_item = true;
+                                }
+                                ToolbarSlot::Item(item) => {
+                                    if multi && item.is_annotation_related() {
+                                        continue;
+                                    }
+                                    if pending_divider {
+                                        toolbar = toolbar
+                                            .content(capture_toolbar::toolbar_divider(&theme));
+                                        pending_divider = false;
+                                    }
+                                    let disabled = match item {
+                                        ToolbarItem::Undo | ToolbarItem::Clear => !can_undo,
+                                        ToolbarItem::Scroll
+                                        | ToolbarItem::RecordAnimation
+                                        | ToolbarItem::RecordVideo => multi || composed,
+                                        _ => false,
+                                    };
+                                    let selected = !multi
+                                        && item.as_annotation_tool().is_some_and(|k| {
+                                            crate::annotate::Tool::from_key(k) == current
                                         });
-                                    },
-                                );
-                                this.content(capture_toolbar::toolbar_divider(&theme))
-                            })
-                            .child(
-                                capture_toolbar::toolbar_button(
-                                    "scroll-capture",
-                                    LucideIcon::ScrollText,
-                                    t!("overlay.scroll").to_string(),
-                                    false,
-                                    multi || composed,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.request(SessionCommand::Scroll, cx),
-                                )),
-                            )
-                            .child({
-                                let format = crate::controller::last_animation_format(cx);
-                                let label = t!(
-                                    "overlay.record.animation_hint",
-                                    format = crate::controller::format_label(format)
-                                )
-                                .to_string();
-                                capture_toolbar::toolbar_button(
-                                    "record-animation",
-                                    LucideIcon::Film,
-                                    label,
-                                    false,
-                                    multi || composed,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.request(SessionCommand::Record(format), cx)
-                                    },
-                                ))
-                            })
-                            .child(
-                                capture_toolbar::toolbar_button(
-                                    "record-video",
-                                    LucideIcon::Video,
-                                    t!("overlay.record.video").to_string(),
-                                    false,
-                                    multi || composed,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.request(SessionCommand::Record(RecordFormat::Mp4), cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                capture_toolbar::toolbar_button(
-                                    "edit-selection",
-                                    LucideIcon::Crop,
-                                    t!("overlay.edit").to_string(),
-                                    false,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.request(SessionCommand::Edit, cx),
-                                )),
-                            )
-                            .content(capture_toolbar::toolbar_divider(&theme))
-                            .map(|toolbar| {
-                                let ocr_overlay = overlay.clone();
-                                let pin_overlay = overlay.clone();
-                                let save_overlay = overlay.clone();
-                                let cancel_overlay = overlay.clone();
-                                let copy_overlay = overlay.clone();
-                                capture_toolbar::append_export_actions(
-                                    toolbar,
-                                    "sel",
-                                    capture_toolbar::ExportActionLabels::overlay(),
-                                    false,
-                                    false,
-                                    move |_, _, cx| {
-                                        ocr_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Recognize, cx)
+                                    let label = capture_toolbar::toolbar_item_label(
+                                        item,
+                                        Some(anim_label.as_str()),
+                                    );
+                                    let item_overlay = overlay.clone();
+                                    let btn = if item == ToolbarItem::Copy {
+                                        Button::new(SharedString::from(format!(
+                                            "sel-{}",
+                                            item.as_str()
+                                        )))
+                                        .small()
+                                        .primary()
+                                        .icon(capture_toolbar::toolbar_item_icon(item))
+                                        .tooltip(label.clone())
+                                        .accessibility_label(label)
+                                        .disabled(disabled)
+                                    } else {
+                                        capture_toolbar::toolbar_button(
+                                            SharedString::from(format!("sel-{}", item.as_str())),
+                                            capture_toolbar::toolbar_item_icon(item),
+                                            label,
+                                            selected,
+                                            disabled,
+                                        )
+                                    }
+                                    .on_click(move |_, _, cx| {
+                                        item_overlay.update(cx, |this, cx| {
+                                            this.trigger_toolbar_item(item, anim_format, cx)
                                         });
-                                    },
-                                    move |_, _, cx| {
-                                        pin_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Pin, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        save_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Save, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        cancel_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Cancel, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        copy_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Copy, cx)
-                                        });
-                                    },
-                                )
-                            }),
-                    ),
+                                    });
+                                    toolbar = toolbar.child(btn);
+                                    has_rendered_item = true;
+                                }
+                            }
+                        }
+                        toolbar
+                    }),
             )
             .when_some(style_origin, |this, style_origin| {
                 let delete_overlay = overlay.clone();

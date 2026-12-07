@@ -19,7 +19,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, Window, canvas, div,
     prelude::FluentBuilder as _, px, rgb,
 };
-use snapit_store::AnnotationConfig;
+use snapit_store::{AnnotationConfig, ToolbarItem};
 
 use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
 
@@ -85,17 +85,6 @@ pub struct ExportActionLabels {
 }
 
 impl ExportActionLabels {
-    /// Standard screenshot overlay labels.
-    pub fn overlay() -> Self {
-        Self {
-            ocr: t!("overlay.ocr").to_string(),
-            pin: t!("overlay.pin").to_string(),
-            save: t!("overlay.save").to_string(),
-            cancel: t!("overlay.cancel").to_string(),
-            copy: t!("overlay.copy").to_string(),
-        }
-    }
-
     /// Scrolling-capture bar labels (copy/save/cancel carry scroll shortcut hints).
     pub fn scroll() -> Self {
         Self {
@@ -156,12 +145,53 @@ fn tool_spec(tool: Tool) -> &'static ToolDescriptor {
         .unwrap_or(&ANNOTATION_TOOLS[0])
 }
 
-pub fn tool_icon(tool: Tool) -> LucideIcon {
-    tool_spec(tool).icon
+pub fn toolbar_item_icon(item: ToolbarItem) -> Icon {
+    match item {
+        ToolbarItem::Rect => LucideIcon::Square.into(),
+        ToolbarItem::Arrow => LucideIcon::ArrowUpRight.into(),
+        ToolbarItem::Line => LucideIcon::Minus.into(),
+        ToolbarItem::Pen => LucideIcon::Pencil.into(),
+        ToolbarItem::Mosaic => LucideIcon::Grid3x3.into(),
+        ToolbarItem::Text => LucideIcon::Type.into(),
+        ToolbarItem::Step => LucideIcon::ListOrdered.into(),
+        ToolbarItem::Undo => LucideIcon::Undo2.into(),
+        ToolbarItem::Clear => LucideIcon::Eraser.into(),
+        ToolbarItem::Scroll => LucideIcon::ScrollText.into(),
+        ToolbarItem::RecordAnimation => LucideIcon::Film.into(),
+        ToolbarItem::RecordVideo => LucideIcon::Video.into(),
+        ToolbarItem::Edit => LucideIcon::Crop.into(),
+        ToolbarItem::Ocr => LucideIcon::ScanText.into(),
+        ToolbarItem::Pin => LucideIcon::Pin.into(),
+        ToolbarItem::Save => LucideIcon::Save.into(),
+        ToolbarItem::Cancel => IconName::Close.into(),
+        ToolbarItem::Copy => IconName::Copy.into(),
+    }
 }
 
-pub fn tool_label(tool: Tool) -> String {
-    t!(tool_spec(tool).label_key).to_string()
+pub fn toolbar_item_label(item: ToolbarItem, anim_format_label: Option<&str>) -> String {
+    match item {
+        ToolbarItem::Rect => t!("overlay.tool.rect").to_string(),
+        ToolbarItem::Arrow => t!("overlay.tool.arrow").to_string(),
+        ToolbarItem::Line => t!("overlay.tool.line").to_string(),
+        ToolbarItem::Pen => t!("overlay.tool.pen").to_string(),
+        ToolbarItem::Mosaic => t!("overlay.tool.mosaic").to_string(),
+        ToolbarItem::Text => t!("overlay.tool.text").to_string(),
+        ToolbarItem::Step => t!("overlay.tool.step").to_string(),
+        ToolbarItem::Undo => t!("overlay.undo").to_string(),
+        ToolbarItem::Clear => t!("overlay.clear").to_string(),
+        ToolbarItem::Scroll => t!("overlay.scroll").to_string(),
+        ToolbarItem::RecordAnimation => match anim_format_label {
+            Some(format) => t!("overlay.record.animation_hint", format = format).to_string(),
+            None => t!("settings.toolbar.item.record_animation").to_string(),
+        },
+        ToolbarItem::RecordVideo => t!("overlay.record.video").to_string(),
+        ToolbarItem::Edit => t!("overlay.edit").to_string(),
+        ToolbarItem::Ocr => t!("overlay.ocr").to_string(),
+        ToolbarItem::Pin => t!("overlay.pin").to_string(),
+        ToolbarItem::Save => t!("overlay.save").to_string(),
+        ToolbarItem::Cancel => t!("overlay.cancel").to_string(),
+        ToolbarItem::Copy => t!("overlay.copy").to_string(),
+    }
 }
 
 /// Appends configured visible annotation tools, an optional "More tools"
@@ -494,15 +524,16 @@ mod tests {
     use snapit_store::AnnotationTool;
 
     #[test]
-    fn every_annotation_tool_has_unique_descriptor_and_non_empty_label() {
+    fn every_toolbar_item_has_unique_slug_and_non_empty_label() {
         let mut slugs = std::collections::HashSet::new();
+        for item in ToolbarItem::ALL {
+            assert!(slugs.insert(item.as_str()), "duplicate slug {}", item.as_str());
+            assert!(!toolbar_item_label(item, None).is_empty());
+        }
+        assert_eq!(slugs.len(), ToolbarItem::ALL.len());
         for key in AnnotationTool::ALL {
             let tool = Tool::from_key(key);
-            let spec = tool_spec(tool);
-            assert_eq!(spec.tool, tool);
-            assert!(slugs.insert(spec.slug), "duplicate slug {}", spec.slug);
-            assert!(!tool_label(tool).is_empty());
+            assert_eq!(tool_spec(tool).tool, tool);
         }
-        assert_eq!(slugs.len(), AnnotationTool::ALL.len());
     }
 }

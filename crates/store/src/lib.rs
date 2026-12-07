@@ -4,6 +4,7 @@ mod config;
 mod fs;
 mod history;
 mod paths;
+mod toolbar;
 
 pub use config::{
     AnnotationConfig, AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, CaptureConfig,
@@ -14,3 +15,4 @@ pub use config::{
 };
 pub use history::{EntryKind, History, HistoryEntry, Limits, NewEntry};
 pub use paths::AppDirs;
+pub use toolbar::{ToolbarConfig, ToolbarItem, ToolbarSlot};
