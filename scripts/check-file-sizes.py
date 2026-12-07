@@ -15,7 +15,6 @@ DEFAULT_MAX_LINES = 800
 
 # Ratchet caps for existing large files. Lower these as files are split further.
 LEGACY_CAPS: dict[str, int] = {
-    "crates/capture/src/watermark.rs": 2301,
     "crates/scroll/src/stitch/mod.rs": 2275,
     "crates/scroll/src/lib.rs": 2196,
     "crates/scroll/src/stitch/tests.rs": 2062,
