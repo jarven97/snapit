@@ -196,9 +196,6 @@ impl Layer {
         Style::from_config(self.defaults.get(tool.key()))
     }
 
-    /// Restyle the picked shape, or change the remembered default for the
-    /// active tool. Existing shapes keep the style they were created with.
-
     pub fn set_tool(&mut self, tool: Tool) {
         if self.tool == tool {
             return;

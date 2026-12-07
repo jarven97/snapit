@@ -164,7 +164,7 @@ pub(crate) fn wait_initial_frame(
             let _ = ready_tx.send(Ok(()));
             return Ok(false);
         }
-        match pop_frame(&queue, Duration::from_millis(16)) {
+        match pop_frame(queue, Duration::from_millis(16)) {
             QueuePop::Frame { image, profile, .. } => {
                 if let Err(err) = accept_initial_frame(stitcher, image, profile) {
                     grab.stop_and_join();
