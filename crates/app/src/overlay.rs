@@ -293,9 +293,19 @@ struct PaintCache {
     mosaics: annotate::MosaicCache,
 }
 
+#[derive(Clone)]
+struct SelectionWatermarkPreview {
+    image: Arc<RenderImage>,
+    /// Normalized position and size relative to the selection bounds (`0.0..=1.0`).
+    left_ratio: f32,
+    top_ratio: f32,
+    width_ratio: f32,
+    height_ratio: f32,
+}
+
 struct SelectionWatermarkCache {
     key: (CropKey, WatermarkPreset),
-    result: std::result::Result<Option<Arc<RenderImage>>, String>,
+    result: std::result::Result<Option<SelectionWatermarkPreview>, String>,
 }
 
 #[derive(Clone, Copy)]
@@ -2409,7 +2419,7 @@ impl OverlayView {
         multi: bool,
         composed: bool,
         cx: &App,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> Option<SelectionWatermarkPreview> {
         let config = &AppSettings::get(cx).watermark;
         if !config.target_enabled(WatermarkTarget::Screenshot) || (multi && !composed) {
             self.watermark_preview.borrow_mut().take();
@@ -2428,21 +2438,32 @@ impl OverlayView {
             return cached.result.clone().ok().flatten();
         }
         let preset = preset.clone();
-        let result = (|| -> std::result::Result<Option<Arc<RenderImage>>, String> {
+        let result = (|| -> std::result::Result<Option<SelectionWatermarkPreview>, String> {
             let (width, height, scale) = session
                 .selection_pixel_dimensions()
                 .ok_or_else(|| "selection pixels are unavailable".to_string())?;
+            if width == 0 || height == 0 {
+                return Ok(None);
+            }
             let spec = crate::export::watermark_spec(&preset, AppSettings::watermark_dir(cx))
                 .map_err(|err| err.to_string())?;
             let layer = spec
                 .rasterize(width, height, scale)
                 .map_err(|err| err.to_string())?;
-            if layer.is_empty() {
+            let Some(bbox) = layer.bounding_box() else {
                 return Ok(None);
-            }
-            let mut pixels = RgbaImage::new(width, height);
-            layer.apply_sdr_mut(&mut pixels);
-            Ok(Some(crate::session::render_image(&pixels)))
+            };
+            // Allocate only the watermark's union bounding box rather than a
+            // full-selection 5K transparent buffer.
+            let mut pixels = RgbaImage::new(bbox.width, bbox.height);
+            layer.apply_sdr_mut_offset(&mut pixels, bbox.x, bbox.y);
+            Ok(Some(SelectionWatermarkPreview {
+                image: crate::session::render_image(&pixels),
+                left_ratio: bbox.x as f32 / width as f32,
+                top_ratio: bbox.y as f32 / height as f32,
+                width_ratio: bbox.width as f32 / width as f32,
+                height_ratio: bbox.height as f32 / height as f32,
+            }))
         })();
         if let Err(error) = &result {
             log::warn!("selection watermark preview failed: {error}");
@@ -3211,13 +3232,17 @@ impl Render for OverlayView {
                         ),
                 )
                 .when_some(watermark_preview, |this, preview| {
+                    let left = bounds.origin.x + px(bounds.size.width.as_f32() * preview.left_ratio);
+                    let top = bounds.origin.y + px(bounds.size.height.as_f32() * preview.top_ratio);
+                    let w = px(bounds.size.width.as_f32() * preview.width_ratio);
+                    let h = px(bounds.size.height.as_f32() * preview.height_ratio);
                     this.child(
-                        img(preview)
+                        img(preview.image)
                             .absolute()
-                            .left(bounds.origin.x)
-                            .top(bounds.origin.y)
-                            .w(bounds.size.width)
-                            .h(bounds.size.height)
+                            .left(left)
+                            .top(top)
+                            .w(w)
+                            .h(h)
                             .object_fit(ObjectFit::Fill),
                     )
                 })

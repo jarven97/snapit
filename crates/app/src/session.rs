@@ -52,8 +52,12 @@ pub fn capture_shots(hdr: &[u32]) -> Result<Vec<Screenshot>> {
 pub fn render_image(rgba: &RgbaImage) -> Arc<RenderImage> {
     let (width, height) = rgba.dimensions();
     let src = rgba.as_raw();
-    let mut dst = vec![0u8; src.len()];
-    rgba_to_bgra(src, &mut dst);
+    let mut dst: Vec<u8> = Vec::with_capacity(src.len());
+    // SAFETY: `rgba_to_bgra_uninit` writes every byte of `spare[..src.len()]`.
+    unsafe {
+        rgba_to_bgra_uninit(src, &mut dst.spare_capacity_mut()[..src.len()]);
+        dst.set_len(src.len());
+    }
     let bgra = RgbaImage::from_raw(width, height, dst)
         .expect("BGRA buffer is the same length as the RGBA source");
     render_bgra(bgra)
@@ -63,21 +67,35 @@ pub fn render_bgra(bgra: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))
 }
 
+#[cfg(test)]
 fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    // SAFETY: `MaybeUninit<u8>` has the same layout as `u8` and we write every byte.
+    let uninit = unsafe {
+        std::slice::from_raw_parts_mut(
+            dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+            dst.len(),
+        )
+    };
+    rgba_to_bgra_uninit(src, uninit);
+}
+
+fn rgba_to_bgra_uninit(src: &[u8], dst: &mut [std::mem::MaybeUninit<u8>]) {
     debug_assert_eq!(src.len(), dst.len());
     debug_assert_eq!(src.len() % 4, 0);
     // A 5K frame is ~60 MiB; walk it on a few threads so the overlay can map
     // as soon as the freeze is ready.
     const PARALLEL_AFTER: usize = 1024 * 1024;
     if src.len() < PARALLEL_AFTER {
-        swap_rgba_bgra_chunk(src, dst);
+        swap_rgba_bgra_uninit(src, dst);
         return;
     }
     let threads = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .clamp(2, 8);
-    let chunk_bytes = src.len().div_ceil(threads * 4) * 4;
+    let chunk_bytes = src.len().div_ceil(threads * 16) * 16;
     std::thread::scope(|scope| {
         let mut src_rest = src;
         let mut dst_rest = dst;
@@ -87,20 +105,88 @@ fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
             let (dst_chunk, dst_tail) = dst_rest.split_at_mut(take);
             src_rest = src_tail;
             dst_rest = dst_tail;
-            scope.spawn(move || swap_rgba_bgra_chunk(src_chunk, dst_chunk));
+            scope.spawn(move || swap_rgba_bgra_uninit(src_chunk, dst_chunk));
         }
     });
 }
 
+#[cfg(test)]
 fn swap_rgba_bgra_chunk(src: &[u8], dst: &mut [u8]) {
-    let (src_pixels, _) = src.as_chunks::<4>();
-    let (dst_pixels, _) = dst.as_chunks_mut::<4>();
-    for (from, to) in src_pixels.iter().zip(dst_pixels) {
-        to[0] = from[2];
-        to[1] = from[1];
-        to[2] = from[0];
-        to[3] = from[3];
+    // SAFETY: `MaybeUninit<u8>` has the same layout as `u8` and we write every byte.
+    let uninit = unsafe {
+        std::slice::from_raw_parts_mut(
+            dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+            dst.len(),
+        )
+    };
+    swap_rgba_bgra_uninit(src, uninit);
+}
+
+fn swap_rgba_bgra_uninit(src: &[u8], dst: &mut [std::mem::MaybeUninit<u8>]) {
+    debug_assert_eq!(src.len(), dst.len());
+    let mut offset = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
+        const SHUFFLE: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+        let simd_len = src.len() & !15;
+        // SAFETY: `aarch64` always supports NEON; pointers stay within `src`/`dst`
+        // bounds (`offset + 16 <= simd_len <= len`).
+        unsafe {
+            let mask: uint8x16_t = vld1q_u8(SHUFFLE.as_ptr());
+            let src_ptr = src.as_ptr();
+            let dst_ptr = dst.as_mut_ptr().cast::<u8>();
+            while offset < simd_len {
+                let px = vld1q_u8(src_ptr.add(offset));
+                let swapped = vqtbl1q_u8(px, mask);
+                vst1q_u8(dst_ptr.add(offset), swapped);
+                offset += 16;
+            }
+        }
     }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("ssse3") {
+        // SAFETY: Runtime feature check confirmed SSSE3 support; pointers stay in bounds.
+        offset = unsafe { swap_rgba_bgra_ssse3(src, dst) };
+    }
+
+    let (src_pixels, _) = src[offset..].as_chunks::<4>();
+    let (dst_pixels, _) = dst[offset..].as_chunks_mut::<4>();
+    for (from, to) in src_pixels.iter().zip(dst_pixels) {
+        to[0].write(from[2]);
+        to[1].write(from[1]);
+        to[2].write(from[0]);
+        to[3].write(from[3]);
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "ssse3")]
+unsafe fn swap_rgba_bgra_ssse3(src: &[u8], dst: &mut [std::mem::MaybeUninit<u8>]) -> usize {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{__m128i, _mm_loadu_si128, _mm_setr_epi8, _mm_shuffle_epi8, _mm_storeu_si128};
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        __m128i, _mm_loadu_si128, _mm_setr_epi8, _mm_shuffle_epi8, _mm_storeu_si128,
+    };
+
+    let mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    let simd_len = src.len() & !15;
+    let src_ptr = src.as_ptr();
+    let dst_ptr = dst.as_mut_ptr().cast::<u8>();
+    let mut offset = 0usize;
+    while offset < simd_len {
+        // SAFETY: `offset + 16 <= simd_len <= src.len() == dst.len()`; unaligned loads/stores.
+        unsafe {
+            let px = _mm_loadu_si128(src_ptr.add(offset).cast::<__m128i>());
+            let swapped = _mm_shuffle_epi8(px, mask);
+            _mm_storeu_si128(dst_ptr.add(offset).cast::<__m128i>(), swapped);
+        }
+        offset += 16;
+    }
+    offset
 }
 
 /// One overlay window, placed before the freeze so window creation overlaps
