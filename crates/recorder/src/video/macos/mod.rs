@@ -236,9 +236,7 @@ impl Mp4Sink {
                         base.add(y * stride) as *mut [u8; 4],
                         width as usize,
                     );
-                    for (into, from) in dst.iter_mut().zip(src) {
-                        *into = [from[2], from[1], from[0], from[3]];
-                    }
+                    copy_rgba_row_to_bgra(src, dst);
                 }
             }
         }
@@ -572,3 +570,33 @@ fn any<T: Message>(object: &T) -> &AnyObject {
 
 #[cfg(test)]
 mod tests;
+
+#[inline]
+fn copy_rgba_row_to_bgra(src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
+    let len = src.len().min(dst.len());
+    let mut offset = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
+        const SHUFFLE_BGRA: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+        let simd_len = len & !3;
+        // SAFETY: `aarch64` guarantees NEON; `offset + 4 <= simd_len <= len`.
+        unsafe {
+            let mask: uint8x16_t = vld1q_u8(SHUFFLE_BGRA.as_ptr());
+            let sp = src.as_ptr() as *const u8;
+            let dp = dst.as_mut_ptr() as *mut u8;
+            while offset < simd_len {
+                let byte_off = offset * 4;
+                let rgba = vld1q_u8(sp.add(byte_off));
+                let bgra = vqtbl1q_u8(rgba, mask);
+                vst1q_u8(dp.add(byte_off), bgra);
+                offset += 4;
+            }
+        }
+    }
+
+    for (into, from) in dst[offset..len].iter_mut().zip(&src[offset..len]) {
+        *into = [from[2], from[1], from[0], from[3]];
+    }
+}

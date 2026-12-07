@@ -85,6 +85,20 @@ mod presentation_tests {
         assert_eq!(times.next(Duration::from_millis(2)), 4);
     }
 
+
+    #[test]
+    fn copy_rgba_row_to_bgra_matches_scalar_across_lengths() {
+        for count in [0usize, 1, 3, 4, 5, 15, 17, 64] {
+            let src: Vec<[u8; 4]> = (0..count)
+                .map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, (255 - i) as u8])
+                .collect();
+            let mut dst = vec![[0u8; 4]; count];
+            copy_rgba_row_to_bgra(&src, &mut dst);
+            let expected: Vec<[u8; 4]> = src.iter().map(|p| [p[2], p[1], p[0], p[3]]).collect();
+            assert_eq!(dst, expected);
+        }
+    }
+
     #[test]
     fn backwards_timestamps_never_repeat_or_move_back() {
         let mut times = PresentationTimes::default();
