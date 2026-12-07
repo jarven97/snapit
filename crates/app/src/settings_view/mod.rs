@@ -5,33 +5,40 @@ mod click_effect;
 mod pages;
 #[cfg(test)]
 mod tests;
+mod toolbar_editor;
 mod watermark;
 
-use std::{cell::Cell, rc::Rc};
+use std::time::Duration;
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
+    color_picker::{ColorPickerEvent, ColorPickerState},
     h_flex,
     kbd::Kbd,
     setting::{RenderOptions, SelectIndex, Settings},
+    slider::{SliderEvent, SliderState, SliderValue},
 };
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, IntoElement, Keystroke, Modifiers,
-    ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Subscription, Window,
-    div,
+    App, AppContext as _, AsyncApp, Context, ElementId, Entity, FocusHandle, Hsla, IntoElement,
+    Keystroke, Modifiers, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+    Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _,
     prelude::{InteractiveElement as _, StatefulInteractiveElement as _},
-    px,
+    px, rgb,
 };
 use snapit_recorder::{ClickEffect, ClickEffectGroup};
+use snapit_store::{AnnotationStyle, AnnotationTool};
 
 use crate::{
-    appearance,
+    annotate::Tool,
+    appearance, capture_toolbar,
     history_store::HistoryStore,
     hotkey::{self, HotkeyAction},
     settings::AppSettings,
 };
+
+const STYLE_PERSIST_DELAY: Duration = Duration::from_millis(250);
 
 pub use self::pages::ocr_languages;
 pub(crate) use self::watermark::{
@@ -70,7 +77,15 @@ pub struct SettingsView {
     click_preview_trigger: Option<(ClickEffect, u64, Point<Pixels>)>,
     initial_page: SettingsPage,
     selection_epoch: u64,
-    selected_toolbar_slot: Rc<Cell<Option<usize>>>,
+    preview_tool: Tool,
+    preview_style_open: bool,
+    preview_more_open: bool,
+    preview_color_picker: Entity<ColorPickerState>,
+    preview_size_sliders: Vec<Entity<SliderState>>,
+    preview_color_shown: u32,
+    preview_size_shown: [f32; 7],
+    preview_style_dirty: bool,
+    preview_persist_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,10 +127,12 @@ impl SettingsView {
             }
         }));
         subscriptions.push(cx.observe_release(&view, |view, _, cx| {
-            // Closing the window mid-recording must not leave hotkeys suspended.
+            // Closing the window mid-recording must not leave hotkeys suspended,
+            // and pending annotation style edits must be flushed to disk.
             if view.recording.take().is_some() {
                 hotkey::resume(cx);
             }
+            view.flush_preview_style_persist(cx);
         }));
         for (ix, focus) in hotkey_focus.iter().enumerate() {
             subscriptions.push(window.on_focus_out(focus, cx, {
@@ -126,6 +143,62 @@ impl SettingsView {
                     })
                 }
             }));
+        }
+
+        let preview_tool = Tool::Rect;
+        let annotations = AppSettings::get(cx).annotations.clone();
+        let preview_color = annotations.get(preview_tool.key()).color;
+        let preview_color_picker = cx.new(|cx| {
+            ColorPickerState::new(window, cx).default_value(Hsla::from(rgb(preview_color)))
+        });
+        subscriptions.push(cx.subscribe(
+            &preview_color_picker,
+            |this, _, event: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(Some(color)) = event else {
+                    return;
+                };
+                let rgb_color = capture_toolbar::color_to_rgb(*color);
+                if this.preview_color_shown == rgb_color {
+                    return;
+                }
+                this.preview_color_shown = rgb_color;
+                this.preview_style_dirty = true;
+                this.schedule_preview_style_persist(cx);
+                cx.notify();
+            },
+        ));
+        let mut preview_size_sliders = Vec::with_capacity(AnnotationTool::ALL.len());
+        let mut preview_size_shown = [0.0; 7];
+        for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
+            let (min, max) = key.size_range();
+            let value = annotations.get(key).size as f32;
+            preview_size_shown[ix] = value;
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(min as f32)
+                    .max(max as f32)
+                    .step(1.)
+                    .default_value(value)
+            });
+            subscriptions.push(cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
+                let (value, release) = match event {
+                    SliderEvent::Change(SliderValue::Single(value)) => (*value, false),
+                    SliderEvent::Release(SliderValue::Single(value)) => (*value, true),
+                    _ => return,
+                };
+                if this.preview_tool.style_index() != ix {
+                    return;
+                }
+                this.preview_size_shown[ix] = value;
+                this.preview_style_dirty = true;
+                if release {
+                    this.flush_preview_style_persist(cx);
+                } else {
+                    this.schedule_preview_style_persist(cx);
+                }
+                cx.notify();
+            }));
+            preview_size_sliders.push(state);
         }
 
         let click_effect =
@@ -139,9 +212,83 @@ impl SettingsView {
             click_preview_trigger: None,
             initial_page,
             selection_epoch: 0,
-            selected_toolbar_slot: Rc::new(Cell::new(Some(0))),
+            preview_tool,
+            preview_style_open: true,
+            preview_more_open: false,
+            preview_color_picker,
+            preview_size_sliders,
+            preview_color_shown: preview_color,
+            preview_size_shown,
+            preview_style_dirty: false,
+            preview_persist_generation: 0,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn select_preview_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if self.preview_tool == tool {
+            self.preview_style_open = !self.preview_style_open;
+        } else {
+            self.flush_preview_style_persist(cx);
+            self.preview_tool = tool;
+            self.preview_style_open = true;
+        }
+        cx.notify();
+    }
+
+    fn sync_preview_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_style_dirty {
+            return;
+        }
+        let style = AppSettings::get(cx)
+            .annotations
+            .get(self.preview_tool.key());
+        let ix = self.preview_tool.style_index();
+        if self.preview_color_shown != style.color {
+            self.preview_color_shown = style.color;
+            let color = Hsla::from(rgb(style.color));
+            self.preview_color_picker
+                .update(cx, |state, cx| state.set_value(color, window, cx));
+        }
+        let target_size = style.size as f32;
+        if self.preview_size_shown[ix] != target_size {
+            self.preview_size_shown[ix] = target_size;
+            self.preview_size_sliders[ix].update(cx, |state, cx| {
+                state.set_value(target_size, window, cx);
+            });
+        }
+    }
+
+    fn schedule_preview_style_persist(&mut self, cx: &mut Context<Self>) {
+        self.preview_persist_generation = self.preview_persist_generation.wrapping_add(1);
+        let generation = self.preview_persist_generation;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(STYLE_PERSIST_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.preview_persist_generation == generation {
+                    this.flush_preview_style_persist(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn flush_preview_style_persist(&mut self, cx: &mut Context<Self>) {
+        self.preview_persist_generation = self.preview_persist_generation.wrapping_add(1);
+        if !self.preview_style_dirty {
+            return;
+        }
+        self.preview_style_dirty = false;
+        let key = self.preview_tool.key();
+        let ix = self.preview_tool.style_index();
+        let style = AnnotationStyle {
+            color: self.preview_color_shown,
+            size: self.preview_size_shown[ix].round() as u32,
+        };
+        AppSettings::update(cx, |config| {
+            config.annotations.set(key, style);
+        });
     }
 
     pub fn select_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
@@ -349,7 +496,8 @@ pub(super) fn hotkey_recorder(
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_preview_style_controls(window, cx);
         let view = cx.entity();
         div()
             .size_full()
@@ -365,7 +513,7 @@ impl Render for SettingsView {
                     .pages([
                         self.general_page(),
                         self.hotkey_page(&view, cx),
-                        self.capture_page(),
+                        self.capture_page(&view),
                         self.watermark_page(cx),
                         self.recording_page(&view),
                         self.ocr_page(),

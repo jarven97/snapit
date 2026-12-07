@@ -409,3 +409,9 @@ fn apply_style_defaults_preserves_toolbar_layout_and_handles_boundaries() {
     assert_eq!(current.toolbar_order, expected_order);
     assert_eq!(current.toolbar_hidden, expected_hidden);
 }
+
+#[test]
+fn arrow_path_toggle_alternates_between_curve_and_polyline() {
+    assert_eq!(ArrowPath::Curve.toggle(), ArrowPath::Polyline);
+    assert_eq!(ArrowPath::Polyline.toggle(), ArrowPath::Curve);
+}

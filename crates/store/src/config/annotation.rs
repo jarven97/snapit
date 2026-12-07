@@ -109,6 +109,13 @@ impl ArrowPath {
         }
     }
 
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Curve => Self::Polyline,
+            Self::Polyline => Self::Curve,
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL
             .into_iter()

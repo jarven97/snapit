@@ -1,27 +1,32 @@
 //! Shared floating toolbar building blocks for capture, scrolling-capture
 //! annotation, scroll control bar, and long-image editor.
 
+mod full_bar;
+mod style_bar;
+
+pub use full_bar::{
+    CaptureToolbarOptions, CaptureToolbarSlotHooks, ItemClickFn, MoreOpenChangeFn,
+    WrapMoreTriggerFn, WrapSlotFn, render_capture_toolbar,
+};
+pub use style_bar::{ArrowStyleControls, DeleteHandler, render_annotation_style_bar};
+
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
-    color_picker::{ColorPicker, ColorPickerState},
-    h_flex,
     popover::Popover,
-    slider::{Slider, SliderState},
     toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton,
-    ParentElement as _, SharedString, Styled as _, Window, canvas, div,
-    prelude::FluentBuilder as _, px, rgb,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 use snapit_store::{AnnotationConfig, ToolbarItem};
 
-use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
+use crate::annotate::Tool;
 
 struct ToolDescriptor {
     tool: Tool,
@@ -74,6 +79,9 @@ const ANNOTATION_TOOLS: [ToolDescriptor; 7] = [
         label_key: "overlay.tool.step",
     },
 ];
+
+/// Shared height of the inline annotation style bar card.
+pub const STYLE_BAR_HEIGHT: f32 = 36.;
 
 /// Localized tooltips and accessibility labels for the trailing export actions.
 pub struct ExportActionLabels {
@@ -243,6 +251,7 @@ pub fn append_annotation_tools(
         );
         let on_select_more = on_select.clone();
         let popover = Popover::new(SharedString::from(format!("{id_prefix}-more-tools")))
+            .p_1()
             .trigger(trigger)
             .content(move |_, _, cx| {
                 let popover_entity = cx.entity().clone();
@@ -369,162 +378,10 @@ pub fn append_export_actions(
         )
 }
 
-/// Compact inline style strip matching the live scroll-annotation bar:
-/// ColorPicker + 88 px Slider + value label + optional tool controls + Delete.
-pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
-pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
-
-pub struct ArrowStyleControls {
-    pub current: ArrowStyle,
-    pub on_select: ArrowStyleHandler,
-    pub current_path: ArrowPath,
-    pub on_select_path: ArrowPathHandler,
-}
-
-fn arrow_style_label(style: ArrowStyle) -> String {
-    let key = match style {
-        ArrowStyle::Classic => "overlay.arrow.style.classic",
-        ArrowStyle::Hollow => "overlay.arrow.style.hollow",
-        ArrowStyle::Tapered => "overlay.arrow.style.tapered",
-        ArrowStyle::Barbed => "overlay.arrow.style.barbed",
-        ArrowStyle::Open => "overlay.arrow.style.open",
-        ArrowStyle::Dashed => "overlay.arrow.style.dashed",
-        ArrowStyle::Dot => "overlay.arrow.style.dot",
-        ArrowStyle::Double => "overlay.arrow.style.double",
-        ArrowStyle::HollowDouble => "overlay.arrow.style.hollow_double",
-    };
-    t!(key).to_string()
-}
-
-fn arrow_path_label(path: ArrowPath) -> String {
-    let key = match path {
-        ArrowPath::Curve => "overlay.arrow.path.curve",
-        ArrowPath::Polyline => "overlay.arrow.path.polyline",
-    };
-    t!(key).to_string()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_annotation_style_bar(
-    id_prefix: &'static str,
-    active_tool: Tool,
-    size_value: f32,
-    color_picker: &Entity<ColorPickerState>,
-    size_slider: &Entity<SliderState>,
-    arrow_controls: Option<ArrowStyleControls>,
-    on_delete: Option<DeleteHandler>,
-    theme: &Theme,
-) -> Div {
-    let picker = ColorPicker::new(color_picker)
-        .with_size(px(14.))
-        .accessibility_label(t!("overlay.style").to_string())
-        .featured_colors(
-            annotate::COLORS
-                .into_iter()
-                .map(|color| Hsla::from(rgb(color)))
-                .collect(),
-        );
-    let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
-    let delete_label = t!("overlay.delete").to_string();
-    let arrow_controls = (active_tool == Tool::Arrow)
-        .then_some(arrow_controls)
-        .flatten();
-    let icon_color = theme.popover_foreground.to_rgb();
-
-    h_flex()
-        .h_full()
-        .justify_center()
-        .px_2()
-        .py_1()
-        .gap_2()
-        .items_center()
-        .when(active_tool.uses_color(), |this| this.child(picker))
-        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(value_label),
-        )
-        .when_some(arrow_controls, |this, controls| {
-            let on_select = Rc::new(controls.on_select);
-            let mut group = h_flex().items_center().gap_0p5();
-            for style in ArrowStyle::ALL {
-                let on_select = on_select.clone();
-                let label = arrow_style_label(style);
-                let selected = controls.current == style;
-                let preview = canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        annotate::paint_arrow_style_preview(window, bounds, style, icon_color);
-                    },
-                )
-                .w(px(16.))
-                .h(px(14.));
-                group = group.child(
-                    Button::new(SharedString::from(format!(
-                        "{id_prefix}-arrow-{}",
-                        style.as_str()
-                    )))
-                    .small()
-                    .ghost()
-                    .selected(selected)
-                    .tooltip(label.clone())
-                    .accessibility_label(label)
-                    .child(preview)
-                    .on_click(move |event, window, cx| on_select(style, event, window, cx)),
-                );
-            }
-            let on_select_path = Rc::new(controls.on_select_path);
-            let mut path_group = h_flex().items_center().gap_0p5();
-            for path in ArrowPath::ALL {
-                let on_select_path = on_select_path.clone();
-                let label = arrow_path_label(path);
-                let selected = controls.current_path == path;
-                let preview = canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        annotate::paint_arrow_path_preview(window, bounds, path, icon_color);
-                    },
-                )
-                .w(px(16.))
-                .h(px(14.));
-                path_group = path_group.child(
-                    Button::new(SharedString::from(format!(
-                        "{id_prefix}-arrow-path-{}",
-                        path.as_str()
-                    )))
-                    .small()
-                    .ghost()
-                    .selected(selected)
-                    .tooltip(label.clone())
-                    .accessibility_label(label)
-                    .child(preview)
-                    .on_click(move |event, window, cx| on_select_path(path, event, window, cx)),
-                );
-            }
-            this.child(toolbar_divider(theme))
-                .child(group)
-                .child(toolbar_divider(theme))
-                .child(path_group)
-        })
-        .when_some(on_delete, |this, on_delete| {
-            this.child(
-                Button::new(SharedString::from(format!("{id_prefix}-delete")))
-                    .small()
-                    .ghost()
-                    .icon(LucideIcon::Trash)
-                    .tooltip(delete_label.clone())
-                    .accessibility_label(delete_label)
-                    .on_click(move |event, window, cx| on_delete(event, window, cx)),
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotate::{ArrowPath, ArrowStyle};
     use snapit_store::AnnotationTool;
 
     #[test]
@@ -538,6 +395,12 @@ mod tests {
         for key in AnnotationTool::ALL {
             let tool = Tool::from_key(key);
             assert_eq!(tool_spec(tool).tool, tool);
+        }
+        for style in ArrowStyle::ALL {
+            assert!(!style_bar::arrow_style_label(style).is_empty());
+        }
+        for path in ArrowPath::ALL {
+            assert!(!style_bar::arrow_path_toggle_label(path).is_empty());
         }
     }
 }
