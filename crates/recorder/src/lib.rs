@@ -49,8 +49,6 @@ pub(crate) use sink::{FrameData, FrameSink, PendingFrame};
 use sink::*;
 mod video;
 #[cfg(test)]
-use std::fs::OpenOptions;
-#[cfg(test)]
 use snapit_capture::RasterLayer;
 #[cfg(test)]
 mod tests;
