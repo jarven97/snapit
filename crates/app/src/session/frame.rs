@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use gpui_kit::{Bounds, DisplayId, Pixels, Point, RenderImage, px, size};
-use snapit_capture::{Region, RgbaImage, Screenshot, WindowInfo};
+use snapit_capture::{Region, RgbaImage, RgbaWarmer, Screenshot, WindowInfo};
 
 use super::hover::{ElementQuery, region_bounds, snap_window_region, window_index_at};
 
@@ -225,7 +225,7 @@ impl SessionFrame {
         self.frame.image()
     }
 
-    pub fn warm_rgba_task(&self) -> Option<impl FnOnce() + Send + 'static> {
+    pub fn warm_rgba_task(&self) -> Option<RgbaWarmer> {
         self.frame.shot.warm_rgba_task()
     }
 

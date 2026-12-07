@@ -5,9 +5,9 @@
 //! images are always in physical pixels; [`Screenshot::pixels_per_unit`] maps
 //! between the two.
 
-use std::{
-    sync::{Arc, OnceLock},
-};
+use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, anyhow};
 pub use image::RgbaImage;
@@ -156,6 +156,15 @@ impl ScreenshotPixels {
     }
 }
 
+/// Background handle that pre-converts lazy BGRA screenshot pixels to RGBA.
+pub struct RgbaWarmer(Arc<ScreenshotPixels>);
+
+impl RgbaWarmer {
+    pub fn run(self) {
+        let _ = self.0.rgba();
+    }
+}
+
 /// A frozen frame of one monitor.
 pub struct Screenshot {
     monitor: MonitorInfo,
@@ -182,18 +191,13 @@ impl Screenshot {
 
     /// Returns a background task closure that pre-converts lazy BGRA pixels
     /// into RGBA once the freeze overlay is already visible.
-    pub fn warm_rgba_task(&self) -> Option<impl FnOnce() + Send + 'static> {
+    pub fn warm_rgba_task(&self) -> Option<RgbaWarmer> {
         match self.pixels.as_ref() {
             ScreenshotPixels::Rgba(_) => None,
             #[cfg(target_os = "macos")]
             ScreenshotPixels::LazyFromBgra { rgba, .. } if rgba.get().is_some() => None,
             #[cfg(target_os = "macos")]
-            ScreenshotPixels::LazyFromBgra { .. } => {
-                let pixels = Arc::clone(&self.pixels);
-                Some(move || {
-                    let _ = pixels.rgba();
-                })
-            }
+            ScreenshotPixels::LazyFromBgra { .. } => Some(RgbaWarmer(Arc::clone(&self.pixels))),
         }
     }
 

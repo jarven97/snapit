@@ -237,7 +237,7 @@ impl Controller {
                         if !warmers.is_empty() {
                             cx.background_spawn(async move {
                                 for warm in warmers {
-                                    warm();
+                                    warm.run();
                                 }
                             })
                             .detach();
