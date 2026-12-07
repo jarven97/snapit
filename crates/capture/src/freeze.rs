@@ -11,7 +11,7 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGDataProvider, CGImage, CGWindowImageOption, CGWindowListOption};
 use xcap::Monitor;
 
-pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
+pub(crate) fn display_bgra(monitor: &Monitor) -> Result<RgbaImage> {
     let bounds = CGRect {
         origin: CGPoint {
             x: monitor.x()? as f64,
@@ -71,10 +71,60 @@ pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
     // bytes for the entire lifetime of `raw`.
     let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
 
-    let mut pixels = vec![0u8; total_bytes];
-    bgra_to_rgba(raw, &mut pixels, width, height, stride);
+    let pixels = if stride == row_bytes {
+        raw[..total_bytes].to_vec()
+    } else {
+        let mut pixels = Vec::with_capacity(total_bytes);
+        // SAFETY: every byte in `0..total_bytes` is initialized row-by-row below.
+        unsafe {
+            pixels.set_len(total_bytes);
+        }
+        pack_strided_rows(raw, &mut pixels, row_bytes, height, stride);
+        pixels
+    };
     RgbaImage::from_raw(width as u32, height as u32, pixels)
-        .ok_or_else(|| anyhow!("RGBA buffer is the wrong size"))
+        .ok_or_else(|| anyhow!("BGRA buffer is the wrong size"))
+}
+
+fn pack_strided_rows(src: &[u8], dst: &mut [u8], row_bytes: usize, height: usize, stride: usize) {
+    for (row, out) in dst.chunks_exact_mut(row_bytes).enumerate().take(height) {
+        let at = row * stride;
+        out.copy_from_slice(&src[at..at + row_bytes]);
+    }
+}
+
+pub(crate) fn bgra_to_rgba_image(bgra: &RgbaImage) -> RgbaImage {
+    let (width, height) = bgra.dimensions();
+    let src = bgra.as_raw();
+    let mut pixels = vec![0u8; src.len()];
+    bgra_to_rgba(src, &mut pixels, width as usize, height as usize, width as usize * 4);
+    RgbaImage::from_raw(width, height, pixels)
+        .expect("RGBA buffer is the same length as the BGRA source")
+}
+
+pub(crate) fn bgra_to_rgba_in_place(mut bgra: RgbaImage) -> RgbaImage {
+    let len = bgra.as_raw().len();
+    let buf = bgra.as_mut();
+    let threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .clamp(2, 8);
+    if len < 1024 * 1024 || threads <= 1 {
+        swap_row_in_place(buf);
+    } else {
+        let chunk_bytes = len.div_ceil(threads * 16) * 16;
+        std::thread::scope(|scope| {
+            for chunk in buf.chunks_mut(chunk_bytes) {
+                scope.spawn(move || swap_row_in_place(chunk));
+            }
+        });
+    }
+    bgra
+}
+
+#[allow(dead_code)]
+pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
+    display_bgra(monitor).map(bgra_to_rgba_in_place)
 }
 
 // ScreenCaptureKit is the supported replacement, but its first frame needs an
@@ -132,13 +182,61 @@ fn bgra_to_rgba(src: &[u8], dst: &mut [u8], width: usize, height: usize, stride:
 }
 
 fn swap_row(src: &[u8], dst: &mut [u8]) {
-    let (from, _) = src.as_chunks::<4>();
-    let (to, _) = dst.as_chunks_mut::<4>();
+    let len = src.len().min(dst.len());
+    let mut offset = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
+        const SHUFFLE: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+        let simd_len = len & !15;
+        // SAFETY: `aarch64` guarantees NEON; `offset + 16 <= simd_len <= len`.
+        unsafe {
+            let mask: uint8x16_t = vld1q_u8(SHUFFLE.as_ptr());
+            let sp = src.as_ptr();
+            let dp = dst.as_mut_ptr();
+            while offset < simd_len {
+                let px = vld1q_u8(sp.add(offset));
+                vst1q_u8(dp.add(offset), vqtbl1q_u8(px, mask));
+                offset += 16;
+            }
+        }
+    }
+
+    let (from, _) = src[offset..len].as_chunks::<4>();
+    let (to, _) = dst[offset..len].as_chunks_mut::<4>();
     for (from, to) in from.iter().zip(to) {
         to[0] = from[2];
         to[1] = from[1];
         to[2] = from[0];
         to[3] = from[3];
+    }
+}
+
+fn swap_row_in_place(buf: &mut [u8]) {
+    let len = buf.len();
+    let mut offset = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
+        const SHUFFLE: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+        let simd_len = len & !15;
+        // SAFETY: `aarch64` guarantees NEON; `offset + 16 <= simd_len <= len`.
+        unsafe {
+            let mask: uint8x16_t = vld1q_u8(SHUFFLE.as_ptr());
+            let ptr = buf.as_mut_ptr();
+            while offset < simd_len {
+                let px = vld1q_u8(ptr.add(offset));
+                vst1q_u8(ptr.add(offset), vqtbl1q_u8(px, mask));
+                offset += 16;
+            }
+        }
+    }
+
+    let (pixels, _) = buf[offset..len].as_chunks_mut::<4>();
+    for px in pixels {
+        px.swap(0, 2);
     }
 }
 
