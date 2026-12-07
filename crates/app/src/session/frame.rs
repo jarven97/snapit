@@ -22,6 +22,7 @@ impl CapturedFrame {
     pub fn image(&self) -> &Arc<RenderImage> {
         &self.image
     }
+
 }
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
@@ -222,6 +223,10 @@ impl SessionFrame {
 
     pub fn image(&self) -> &Arc<RenderImage> {
         self.frame.image()
+    }
+
+    pub fn warm_rgba_task(&self) -> Option<impl FnOnce() + Send + 'static> {
+        self.frame.shot.warm_rgba_task()
     }
 
     pub fn display_id(&self) -> Option<DisplayId> {

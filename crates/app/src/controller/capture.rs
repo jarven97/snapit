@@ -218,7 +218,30 @@ impl Controller {
                             ms(frozen),
                             ms(pre_placed)
                         );
-                        this.reveal_overlays(&session, frames, cx)
+                        this.reveal_overlays(&session, frames, cx);
+                        let warmers: Vec<_> = this
+                            .selection
+                            .as_ref()
+                            .filter(|active| active.session == session)
+                            .map(|active| {
+                                let sess = active.session.read(cx);
+                                active
+                                    .overlays
+                                    .iter()
+                                    .filter_map(|overlay| {
+                                        sess.frame(overlay.slot)?.warm_rgba_task()
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !warmers.is_empty() {
+                            cx.background_spawn(async move {
+                                for warm in warmers {
+                                    warm();
+                                }
+                            })
+                            .detach();
+                        }
                     }
                     None => {
                         let opening = Instant::now();

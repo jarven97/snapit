@@ -6,11 +6,7 @@
 //! between the two.
 
 use std::{
-    sync::{
-        Arc,
-        mpsc::{Receiver, RecvTimeoutError},
-    },
-    time::Duration,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -27,6 +23,7 @@ mod encode;
 mod freeze;
 mod hdr_decode;
 mod image_source;
+mod live;
 mod watermark;
 mod windows;
 
@@ -39,6 +36,7 @@ use encode::HDR_CICP;
 use encode::{BT2020_FROM_SRGB, pq_lut, pq_sample};
 pub use hdr_decode::decode_hdr_png_preview;
 pub use image_source::ImageSource;
+pub use live::{LiveFrame, LiveFrameData, LiveFrameWait, LiveRecorder, RegionCapturer};
 pub use watermark::{
     ComposedStamp, ElementBounds, ImageWatermark, PixelRect, RasterLayer, RasterTile,
     TextWatermark, WatermarkElement, WatermarkElementKind, WatermarkPlacement, WatermarkSpec,
@@ -110,10 +108,58 @@ impl MonitorInfo {
     }
 }
 
+enum ScreenshotPixels {
+    Rgba(Arc<RgbaImage>),
+    #[cfg(target_os = "macos")]
+    LazyFromBgra {
+        bgra: Arc<RgbaImage>,
+        rgba: OnceLock<Arc<RgbaImage>>,
+    },
+}
+
+impl ScreenshotPixels {
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba(image) => image.dimensions(),
+            #[cfg(target_os = "macos")]
+            Self::LazyFromBgra { bgra, rgba } => {
+                rgba.get().map_or_else(|| bgra.dimensions(), |img| img.dimensions())
+            }
+        }
+    }
+
+    fn rgba(&self) -> &RgbaImage {
+        match self {
+            Self::Rgba(image) => image,
+            #[cfg(target_os = "macos")]
+            Self::LazyFromBgra { bgra, rgba } => {
+                rgba.get_or_init(|| Arc::new(freeze::bgra_to_rgba_image(bgra)))
+            }
+        }
+    }
+
+    fn into_rgba(self) -> RgbaImage {
+        match self {
+            Self::Rgba(image) => Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone()),
+            #[cfg(target_os = "macos")]
+            Self::LazyFromBgra { bgra, rgba } => {
+                if let Some(image) = rgba.into_inner() {
+                    Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone())
+                } else {
+                    match Arc::try_unwrap(bgra) {
+                        Ok(owned) => freeze::bgra_to_rgba_in_place(owned),
+                        Err(shared) => freeze::bgra_to_rgba_image(&shared),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A frozen frame of one monitor.
 pub struct Screenshot {
     monitor: MonitorInfo,
-    image: Arc<RgbaImage>,
+    pixels: Arc<ScreenshotPixels>,
     hdr: Option<Arc<HdrImage>>,
     bgra: Option<Arc<RgbaImage>>,
     windows: Vec<WindowInfo>,
@@ -131,14 +177,32 @@ impl Screenshot {
     }
 
     pub fn image(&self) -> &RgbaImage {
-        &self.image
+        self.pixels.rgba()
     }
 
-    /// Take the fused GPUI-ready BGRA preview when HDR capture produced one.
+    /// Returns a background task closure that pre-converts lazy BGRA pixels
+    /// into RGBA once the freeze overlay is already visible.
+    pub fn warm_rgba_task(&self) -> Option<impl FnOnce() + Send + 'static> {
+        match self.pixels.as_ref() {
+            ScreenshotPixels::Rgba(_) => None,
+            #[cfg(target_os = "macos")]
+            ScreenshotPixels::LazyFromBgra { rgba, .. } if rgba.get().is_some() => None,
+            #[cfg(target_os = "macos")]
+            ScreenshotPixels::LazyFromBgra { .. } => {
+                let pixels = Arc::clone(&self.pixels);
+                Some(move || {
+                    let _ = pixels.rgba();
+                })
+            }
+        }
+    }
+
+    /// Take a GPUI-ready BGRA preview when capture produced one without an
+    /// intermediate RGBA->BGRA pass.
     pub fn take_bgra(&mut self) -> Option<RgbaImage> {
         self.bgra
             .take()
-            .and_then(|image| Arc::try_unwrap(image).ok())
+            .map(|image| Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone()))
     }
 
     /// The same frame as half-float scRGB, when the display is in HDR mode and
@@ -148,9 +212,9 @@ impl Screenshot {
     }
 
     pub fn into_image(self) -> RgbaImage {
-        match Arc::try_unwrap(self.image) {
-            Ok(image) => image,
-            Err(image) => (*image).clone(),
+        match Arc::try_unwrap(self.pixels) {
+            Ok(pixels) => pixels.into_rgba(),
+            Err(pixels) => pixels.rgba().clone(),
         }
     }
 
@@ -159,20 +223,21 @@ impl Screenshot {
         if self.monitor.width == 0 {
             return 1.0;
         }
-        self.image.width() as f32 / self.monitor.width as f32
+        self.pixels.dimensions().0 as f32 / self.monitor.width as f32
     }
 
     /// Crop `region` (in monitor units) out of the frozen frame.
     pub fn crop(&self, region: Region) -> Option<RgbaImage> {
-        crop_pixels(&self.image, region.scaled(self.pixels_per_unit()))
+        crop_pixels(self.image(), region.scaled(self.pixels_per_unit()))
     }
 
     /// Physical pixel `(width, height)` that [`Self::crop`] would return for `region`.
     pub fn crop_dimensions(&self, region: Region) -> Option<(u32, u32)> {
+        let (width_px, height_px) = self.pixels.dimensions();
         let (_, _, width, height) = pixel_rect(
             region.scaled(self.pixels_per_unit()),
-            self.image.width(),
-            self.image.height(),
+            width_px,
+            height_px,
         )?;
         Some((width, height))
     }
@@ -315,11 +380,32 @@ pub fn capture_all(hdr_monitors: &[u32]) -> Result<Vec<Screenshot>> {
     for (monitor, image) in monitors.iter().zip(images) {
         let shot = MonitorInfo::from_monitor(monitor).and_then(|info| {
             let captured = image?;
+            let (pixels, bgra) = match (captured.image, captured.bgra) {
+                (Some(image), bgra) => (
+                    Arc::new(ScreenshotPixels::Rgba(Arc::new(image))),
+                    bgra.map(Arc::new),
+                ),
+                #[cfg(target_os = "macos")]
+                (None, Some(bgra)) => {
+                    let bgra = Arc::new(bgra);
+                    (
+                        Arc::new(ScreenshotPixels::LazyFromBgra {
+                            bgra: Arc::clone(&bgra),
+                            rgba: OnceLock::new(),
+                        }),
+                        Some(bgra),
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
+                (None, _) => unreachable!("non-macOS capture always yields RGBA"),
+                #[cfg(target_os = "macos")]
+                (None, None) => unreachable!("capture_sdr yields either RGBA or BGRA"),
+            };
             Ok(Screenshot {
                 monitor: info,
-                image: Arc::new(captured.image),
+                pixels,
                 hdr: captured.hdr.map(Arc::new),
-                bgra: captured.bgra.map(Arc::new),
+                bgra,
                 windows: Vec::new(),
             })
         });
@@ -396,7 +482,7 @@ fn capture_monitors(
 
 /// One monitor's pixels, with the HDR frame when the display delivered one.
 struct MonitorCapture {
-    image: RgbaImage,
+    image: Option<RgbaImage>,
     hdr: Option<HdrImage>,
     bgra: Option<RgbaImage>,
 }
@@ -411,7 +497,7 @@ impl MonitorCapture {
         let image = hdr.to_sdr();
         let hdr = highlights.then_some(hdr);
         Self {
-            image,
+            image: Some(image),
             hdr,
             bgra: None,
         }
@@ -421,7 +507,7 @@ impl MonitorCapture {
     fn from_hdr_capture(capture: xcap::HdrCapture) -> Self {
         log_hdr_frame(&capture.hdr, capture.has_highlights);
         Self {
-            image: capture.rgba,
+            image: Some(capture.rgba),
             hdr: capture.has_highlights.then_some(capture.hdr),
             bgra: Some(capture.bgra),
         }
@@ -454,11 +540,13 @@ fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
             let captured = monitor.capture_image_hdr().map(MonitorCapture::from_hdr);
             match captured {
                 Ok(capture) => {
-                    log::info!(
-                        "display {display}: HDR capture OK {}x{}",
-                        capture.image.width(),
-                        capture.image.height()
-                    );
+                    if let Some(image) = capture.image.as_ref().or(capture.bgra.as_ref()) {
+                        log::info!(
+                            "display {display}: HDR capture OK {}x{}",
+                            image.width(),
+                            image.height()
+                        );
+                    }
                     return Ok(capture);
                 }
                 Err(xcap::XCapError::NotSupported) => {
@@ -479,16 +567,24 @@ fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
 
 #[cfg(target_os = "macos")]
 fn capture_sdr(monitor: &Monitor) -> Result<MonitorCapture> {
-    freeze::display(monitor)
-        .or_else(|err| {
-            log::warn!("fast freeze failed ({err:#}); falling back to xcap");
-            monitor.capture_image().map_err(anyhow::Error::from)
-        })
-        .map(|image| MonitorCapture {
-            image,
+    match freeze::display_bgra(monitor) {
+        Ok(bgra) => Ok(MonitorCapture {
+            image: None,
             hdr: None,
-            bgra: None,
-        })
+            bgra: Some(bgra),
+        }),
+        Err(err) => {
+            log::warn!("fast freeze failed ({err:#}); falling back to xcap");
+            monitor
+                .capture_image()
+                .map(|image| MonitorCapture {
+                    image: Some(image),
+                    hdr: None,
+                    bgra: None,
+                })
+                .map_err(anyhow::Error::from)
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -496,7 +592,7 @@ fn capture_sdr(monitor: &Monitor) -> Result<MonitorCapture> {
     monitor
         .capture_image()
         .map(|image| MonitorCapture {
-            image,
+            image: Some(image),
             hdr: None,
             bgra: None,
         })
@@ -526,193 +622,6 @@ pub fn screen_recording_granted() -> bool {
         true
     }
 }
-
-/// Live capture of a region (in monitor units) of one monitor.
-pub struct RegionCapturer {
-    monitor: Monitor,
-    region: Region,
-}
-
-impl RegionCapturer {
-    pub fn new(monitor_id: u32, region: Region) -> Result<Self> {
-        let (monitor, region) = resolve_region(monitor_id, region)?;
-        Ok(Self { monitor, region })
-    }
-
-    pub fn capture(&self) -> Result<RgbaImage> {
-        let r = self.region;
-        Ok(self
-            .monitor
-            .capture_region(r.x as u32, r.y as u32, r.width as u32, r.height as u32)?)
-    }
-}
-
-/// A frame from [`LiveRecorder`], cropped to the recorded region.
-pub struct LiveFrame {
-    pub data: LiveFrameData,
-    /// Time since the recorder was created, on the recorder's own clock.
-    pub timestamp: Duration,
-}
-
-/// The pixel payload of a live frame. A recorder delivers one variant for its
-/// whole session: HDR when the display and the platform support it and the
-/// caller asked for it, SDR otherwise.
-pub enum LiveFrameData {
-    Sdr(RgbaImage),
-    Hdr(HdrImage),
-}
-
-/// Outcome of waiting for the next frame.
-pub enum LiveFrameWait {
-    Frame(LiveFrame),
-    Timeout,
-    Disconnected,
-}
-
-/// Hardware-paced capture of a region, backed by xcap's platform recorder.
-///
-/// Unlike repeated [`RegionCapturer`] screenshots, the platform captures and
-/// converts frames itself. The receiver blocks, so use [`Self::recv_timeout`]
-/// when the caller also has to notice a stop request.
-pub struct LiveRecorder {
-    recorder: xcap::VideoRecorder,
-    frames: Receiver<xcap::Frame>,
-}
-
-impl LiveRecorder {
-    pub fn start(monitor_id: u32, region: Region, fps: u32) -> Result<Self> {
-        Self::start_with(
-            monitor_id,
-            region,
-            fps,
-            false,
-            OutputSize::Native,
-            DynamicRange::Sdr,
-        )
-    }
-
-    /// `output_size` states the intent, not a pixel number: `Logical` asks for
-    /// frames at the selection's monitor-unit size (macOS compositor scaling),
-    /// `Native` for physical pixels. It is best-effort — DXGI ignores it and
-    /// the platform may still deliver native frames — so callers must keep
-    /// their own downscale as a fallback.
-    ///
-    /// `fps` sets the frame-rate cap (`0` requests the monitor's native
-    /// refresh rate).
-    ///
-    /// `dynamic_range` is best-effort the same way: `Hdr` asks for extended
-    /// range frames where the display and platform support them, and the
-    /// recorder silently delivers SDR frames otherwise.
-    pub fn start_with(
-        monitor_id: u32,
-        region: Region,
-        fps: u32,
-        captures_cursor: bool,
-        output_size: OutputSize,
-        dynamic_range: DynamicRange,
-    ) -> Result<Self> {
-        Self::start_with_tuning(
-            monitor_id,
-            region,
-            fps,
-            captures_cursor,
-            output_size,
-            dynamic_range,
-            None,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn start_with_tuning(
-        monitor_id: u32,
-        region: Region,
-        fps: u32,
-        captures_cursor: bool,
-        output_size: OutputSize,
-        dynamic_range: DynamicRange,
-        channel_capacity: Option<usize>,
-        buffer_pool: Option<FrameBufferPool>,
-    ) -> Result<Self> {
-        let (monitor, region) = resolve_region(monitor_id, region)?;
-        let mut options = xcap::VideoRecorderOptions::default()
-            .fps(fps)
-            .region(xcap::CaptureRegion {
-                x: region.x as u32,
-                y: region.y as u32,
-                width: region.width as u32,
-                height: region.height as u32,
-            })
-            .captures_cursor(captures_cursor)
-            // The overlay and the recording bar belong to this process; the
-            // platform recorder must leave them out of the frames.
-            .excludes_own_windows(true)
-            .output_size(output_size)
-            .dynamic_range(dynamic_range);
-        if let Some(capacity) = channel_capacity {
-            options = options.channel_capacity(capacity);
-        }
-        if let Some(pool) = buffer_pool {
-            options = options.buffer_pool(pool);
-        }
-        let (recorder, frames) = monitor.video_recorder_with_options(options)?;
-        recorder.start()?;
-        Ok(Self { recorder, frames })
-    }
-
-    pub fn recv_timeout(&self, timeout: Duration) -> LiveFrameWait {
-        match self.frames.recv_timeout(timeout) {
-            Ok(frame) => {
-                let data = match frame.hdr {
-                    Some(hdr) => LiveFrameData::Hdr(hdr),
-                    None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
-                        Some(image) => LiveFrameData::Sdr(image),
-                        None => {
-                            log::warn!("recorder delivered a frame with mismatched dimensions");
-                            return LiveFrameWait::Timeout;
-                        }
-                    },
-                };
-                LiveFrameWait::Frame(LiveFrame {
-                    data,
-                    timestamp: frame.timestamp,
-                })
-            }
-            Err(RecvTimeoutError::Timeout) => LiveFrameWait::Timeout,
-            Err(RecvTimeoutError::Disconnected) => LiveFrameWait::Disconnected,
-        }
-    }
-
-    /// Stop the platform capture. Dropping the receiver also releases a
-    /// producer blocked on the next frame.
-    pub fn stop(self) -> Result<()> {
-        let Self { recorder, frames } = self;
-        // Wake a producer blocked on a full channel before asking the platform
-        // to stop; stopCapture may wait for that producer's callback to return.
-        drop(frames);
-        recorder.stop()?;
-        Ok(())
-    }
-}
-
-fn resolve_region(monitor_id: u32, region: Region) -> Result<(Monitor, Region)> {
-    let monitor = Monitor::all()?
-        .into_iter()
-        .find(|monitor| monitor.id().ok() == Some(monitor_id))
-        .ok_or_else(|| anyhow!("monitor {monitor_id} not found"))?;
-    let width = monitor.width()? as f32;
-    let height = monitor.height()? as f32;
-    let x = region.x.clamp(0.0, width - 1.0).floor();
-    let y = region.y.clamp(0.0, height - 1.0).floor();
-    let region = Region::new(
-        x,
-        y,
-        region.width.min(width - x).floor().max(1.0),
-        region.height.min(height - y).floor().max(1.0),
-    );
-    Ok((monitor, region))
-}
-
 
 #[cfg(test)]
 mod tests;
