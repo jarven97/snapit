@@ -88,10 +88,53 @@ fn box_downscale(hdr: &HdrImage, target_width: u32, target_height: u32) -> HdrIm
         y_bounds.push((dy * sh / th).min(sh));
     }
 
-    for dy in 0..th {
+    if sw * sh < PARALLEL_PIXELS || th < 4 {
+        downscale_band(source, sw, sh, tw, &x_bounds, &y_bounds, f16, 0, &mut output);
+    } else {
+        let threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(th);
+        let rows_per_band = th.div_ceil(threads);
+        let band_bytes = rows_per_band * tw * 6;
+        let x_bounds = &x_bounds;
+        let y_bounds = &y_bounds;
+        std::thread::scope(|scope| {
+            for (band_index, band) in output.chunks_mut(band_bytes).enumerate() {
+                let first_row = band_index * rows_per_band;
+                scope.spawn(move || {
+                    downscale_band(source, sw, sh, tw, x_bounds, y_bounds, f16, first_row, band);
+                });
+            }
+        });
+    }
+    HdrImage::new(
+        target_width,
+        target_height,
+        output,
+        hdr.reference_white_nits(),
+    )
+    .with_sdr_white(hdr.sdr_white_nits())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downscale_band(
+    source: &[u8],
+    sw: usize,
+    sh: usize,
+    tw: usize,
+    x_bounds: &[usize],
+    y_bounds: &[usize],
+    f16: &[f32; 65536],
+    first_row: usize,
+    band: &mut [u8],
+) {
+    let row_bytes = tw * 6;
+    for (local_y, row_out) in band.chunks_mut(row_bytes).enumerate() {
+        let dy = first_row + local_y;
         let y0 = y_bounds[dy];
         let y1 = y_bounds[dy + 1].max(y0 + 1).min(sh);
-        let row_out = &mut output[dy * tw * 6..(dy + 1) * tw * 6];
         for dx in 0..tw {
             let x0 = x_bounds[dx];
             let x1 = x_bounds[dx + 1].max(x0 + 1).min(sw);
@@ -105,20 +148,13 @@ fn box_downscale(hdr: &HdrImage, target_width: u32, target_height: u32) -> HdrIm
                     b += f16[u16::from_le_bytes([p[4], p[5]]) as usize];
                 }
             }
-            let count = ((x1 - x0) * (y1 - y0)) as f32;
+            let inv_count = 1.0 / ((x1 - x0) * (y1 - y0)) as f32;
             let dst = &mut row_out[dx * 6..dx * 6 + 6];
-            for (bytes, sum) in dst.chunks_mut(2).zip([r, g, b]) {
-                bytes.copy_from_slice(&f32_to_f16_bits(sum / count).to_le_bytes());
-            }
+            dst[0..2].copy_from_slice(&f32_to_f16_bits(r * inv_count).to_le_bytes());
+            dst[2..4].copy_from_slice(&f32_to_f16_bits(g * inv_count).to_le_bytes());
+            dst[4..6].copy_from_slice(&f32_to_f16_bits(b * inv_count).to_le_bytes());
         }
     }
-    HdrImage::new(
-        target_width,
-        target_height,
-        output,
-        hdr.reference_white_nits(),
-    )
-    .with_sdr_white(hdr.sdr_white_nits())
 }
 
 /// Lift an 8-bit sRGB frame into the HDR10 sink without changing the apparent
@@ -141,16 +177,58 @@ pub(crate) fn promote_sdr(
     if !scale.is_finite() || scale <= 0.0 {
         bail!("invalid SDR/reference white ratio: {sdr_white_nits}/{reference_white_nits}");
     }
-    let mut raw = Vec::with_capacity(raw_len);
-    for pixel in frame.as_raw().as_chunks::<4>().0 {
-        for channel in &pixel[..3] {
-            let linear = srgb_to_linear(f32::from(*channel) / 255.0) * scale;
-            raw.extend_from_slice(&f32_to_f16_bits(linear).to_le_bytes());
-        }
+    let lut = srgb_to_scaled_f16_lut(scale);
+    let src = frame.as_raw();
+    let mut raw = vec![0u8; raw_len];
+    if pixels < PARALLEL_PIXELS {
+        promote_sdr_chunk(src, &mut raw, &lut);
+    } else {
+        let threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .clamp(2, 8);
+        let pixels_per_band = pixels.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (src_band, dst_band) in src
+                .chunks(pixels_per_band * 4)
+                .zip(raw.chunks_mut(pixels_per_band * 6))
+            {
+                let lut = &lut;
+                scope.spawn(move || promote_sdr_chunk(src_band, dst_band, lut));
+            }
+        });
     }
     HdrImage::try_new(width, height, raw, reference_white_nits)?
         .try_with_sdr_white(sdr_white_nits)
         .map_err(Into::into)
+}
+
+fn srgb_to_scaled_f16_lut(scale: f32) -> [[u8; 2]; 256] {
+    let mut lut = [[0u8; 2]; 256];
+    for (channel, slot) in lut.iter_mut().enumerate() {
+        let linear = srgb_to_linear(channel as f32 / 255.0) * scale;
+        *slot = f32_to_f16_bits(linear).to_le_bytes();
+    }
+    lut
+}
+
+fn promote_sdr_chunk(src: &[u8], dst: &mut [u8], lut: &[[u8; 2]; 256]) {
+    for (pixel, out) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<6>().0)
+    {
+        let r = lut[usize::from(pixel[0])];
+        let g = lut[usize::from(pixel[1])];
+        let b = lut[usize::from(pixel[2])];
+        out[0] = r[0];
+        out[1] = r[1];
+        out[2] = g[0];
+        out[3] = g[1];
+        out[4] = b[0];
+        out[5] = b[1];
+    }
 }
 
 fn srgb_to_linear(value: f32) -> f32 {
