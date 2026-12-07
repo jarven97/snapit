@@ -17,7 +17,6 @@ DEFAULT_MAX_LINES = 800
 LEGACY_CAPS: dict[str, int] = {
     "crates/recorder/src/lib.rs": 1292,
     "crates/recorder/src/video/macos.rs": 1161,
-    "crates/capture/src/lib.rs": 1092,
     "crates/recorder/src/tests.rs": 897,
     "crates/recorder/src/video/mp4_colour.rs": 853,
 }
