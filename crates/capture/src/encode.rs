@@ -37,8 +37,13 @@ pub fn save_png(image: &RgbaImage, path: &Path) -> Result<()> {
         let mut encoder = png::Encoder::new(writer, image.width(), image.height());
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Balanced);
-        encoder.set_filter(png::Filter::Adaptive);
+        let large = u64::from(image.width()) * u64::from(image.height()) > 4_000_000;
+        encoder.set_compression(if large {
+            png::Compression::Fast
+        } else {
+            png::Compression::Balanced
+        });
+        encoder.set_filter(png::Filter::Sub);
         let mut writer = encoder
             .write_header()
             .context("failed to write PNG header")?;
@@ -142,6 +147,8 @@ fn write_hdr_png<W: std::io::Write>(
     let mut encoder = png::Encoder::new(writer, hdr.width(), hdr.height());
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Sixteen);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Sub);
     let mut writer = encoder.write_header()?;
     writer.write_chunk(png::chunk::cICP, &HDR_CICP)?;
     writer.write_image_data(data)?;
@@ -186,24 +193,45 @@ fn write_pq_band(
     pq: &[u16; PQ_STEPS],
 ) {
     let width = hdr.width() as usize;
-    for (row, line) in band.chunks_mut(width * 6).enumerate() {
-        let y = (first_row + row) as u32;
-        for (x, pixel) in line.chunks_mut(6).enumerate() {
-            let [r, g, b] = hdr.pixel_f32(x as u32, y);
-            let m = &BT2020_FROM_SRGB;
-            let rgb = [
-                m[0][0] * r + m[0][1] * g + m[0][2] * b,
-                m[1][0] * r + m[1][1] * g + m[1][2] * b,
-                m[2][0] * r + m[2][1] * g + m[2][2] * b,
-            ];
-            for (bytes, linear) in pixel.chunks_mut(2).zip(rgb) {
-                bytes.copy_from_slice(&pq_sample(linear, white_nits, pq).to_be_bytes());
-            }
+    let row_bytes = width * 6;
+    let raw = hdr.as_bytes();
+    let m = &BT2020_FROM_SRGB;
+    let inv_10k = 1.0_f32 / 10_000.0;
+    let max_idx = (PQ_STEPS - 1) as f32;
+    for (row, line) in band.chunks_mut(row_bytes).enumerate() {
+        let src_start = (first_row + row) * row_bytes;
+        let src_line = &raw[src_start..src_start + row_bytes];
+        for (dst, src) in line.chunks_exact_mut(6).zip(src_line.chunks_exact(6)) {
+            let r = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[0], src[1]]));
+            let g = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[2], src[3]]));
+            let b = crate::watermark::f16_bits_to_f32(u16::from_le_bytes([src[4], src[5]]));
+            let c0 = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+            let c1 = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+            let c2 = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+            let i0 = ((((c0 * white_nits).clamp(0.0, 10_000.0) * inv_10k).sqrt() * max_idx)
+                .round() as usize)
+                .min(PQ_STEPS - 1);
+            let i1 = ((((c1 * white_nits).clamp(0.0, 10_000.0) * inv_10k).sqrt() * max_idx)
+                .round() as usize)
+                .min(PQ_STEPS - 1);
+            let i2 = ((((c2 * white_nits).clamp(0.0, 10_000.0) * inv_10k).sqrt() * max_idx)
+                .round() as usize)
+                .min(PQ_STEPS - 1);
+            let [b0, b1] = pq[i0].to_be_bytes();
+            let [b2, b3] = pq[i1].to_be_bytes();
+            let [b4, b5] = pq[i2].to_be_bytes();
+            dst[0] = b0;
+            dst[1] = b1;
+            dst[2] = b2;
+            dst[3] = b3;
+            dst[4] = b4;
+            dst[5] = b5;
         }
     }
 }
 
 /// Map one linear scRGB component to a 16-bit PQ code.
+#[cfg(test)]
 pub(crate) fn pq_sample(linear: f32, white_nits: f32, pq: &[u16; PQ_STEPS]) -> u16 {
     let nits = (linear * white_nits).clamp(0.0, 10_000.0);
     // Indexing by sqrt keeps sub-nit precision where PQ needs it most; the
