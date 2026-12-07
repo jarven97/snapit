@@ -17,6 +17,7 @@ mod mosaic;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
 mod paint;
 mod raster;
+mod raster_text;
 mod shape;
 #[cfg(test)]
 mod tests;
