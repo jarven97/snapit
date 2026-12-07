@@ -39,8 +39,8 @@ use anyhow::{Context as _, Result, anyhow};
 #[cfg(target_os = "windows")]
 use snapit_capture::RegionCapturer;
 use snapit_capture::{
-    DynamicRange, HdrImage, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize,
-    RasterLayer, Region, RgbaImage, WatermarkSpec,
+    DynamicRange, FrameBufferPool, HdrImage, LiveFrameData, LiveFrameWait, LiveRecorder,
+    OutputSize, RasterLayer, Region, RgbaImage, WatermarkSpec,
 };
 
 mod apng;
@@ -1177,6 +1177,20 @@ fn rasterize_recording_watermark(
     Ok(Some(layer))
 }
 
+fn recycle_live_sdr(data: LiveFrameData, pool: &FrameBufferPool) {
+    if let LiveFrameData::Sdr(image) = data {
+        pool.recycle(image.into_raw());
+    }
+}
+
+fn recycle_sdr(frame: FrameData, pool: &FrameBufferPool) {
+    if let FrameData::Sdr(image) = frame
+        && let Ok(image) = Arc::try_unwrap(image)
+    {
+        pool.recycle(image.into_raw());
+    }
+}
+
 fn capture_loop(
     job: CaptureJob,
     mut ready: Option<SyncSender<StartReady>>,
@@ -1217,13 +1231,16 @@ fn capture_loop(
         options.hdr,
         options.format
     );
-    let live = match LiveRecorder::start_with(
+    let buffer_pool = FrameBufferPool::new(4);
+    let live = match LiveRecorder::start_with_tuning(
         monitor_id,
         region,
         options.fps,
         options.captures_cursor,
         output_size,
         dynamic_range,
+        None,
+        Some(buffer_pool.clone()),
     ) {
         Ok(live) => live,
         Err(err) => {
@@ -1314,11 +1331,13 @@ fn capture_loop(
                 if stop.load(Ordering::Relaxed) {
                     // Leave the closing path intact: it writes the final held
                     // frame and finalizes the container before publishing it.
+                    recycle_live_sdr(frame.data, &buffer_pool);
                     continue;
                 }
                 if paused.is_paused() {
                     // Keep draining the platform recorder and the button baseline,
                     // but do not encode these frames or advance the timeline.
+                    recycle_live_sdr(frame.data, &buffer_pool);
                     pointer.sample_paused();
                     continue;
                 }
@@ -1378,6 +1397,7 @@ fn capture_loop(
                 let sink_started = Instant::now();
                 if duplicate {
                     pending_duplicate_at = Some(at);
+                    recycle_sdr(image, &buffer_pool);
                 } else {
                     push(
                         sink,
@@ -1388,7 +1408,9 @@ fn capture_loop(
                         watermark_layer.as_ref(),
                     )?;
                     pending_duplicate_at = None;
-                    previous = Some(image);
+                    if let Some(old) = previous.replace(image) {
+                        recycle_sdr(old, &buffer_pool);
+                    }
                 }
                 let sink_elapsed = sink_started.elapsed();
                 stage_stats.record(pointer_elapsed, duplicate_elapsed, sink_elapsed, duplicate);
@@ -1488,7 +1510,9 @@ fn capture_loop(
                         stage_stats.log();
                     }
                     pending_duplicate_at = None;
-                    previous = Some(image);
+                    if let Some(old) = previous.replace(image) {
+                        recycle_sdr(old, &buffer_pool);
+                    }
                 }
             }
             LiveFrameWait::Disconnected => {
