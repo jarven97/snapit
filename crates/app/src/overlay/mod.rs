@@ -9,13 +9,9 @@ use std::{
 };
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _,
     color_picker::{ColorPickerEvent, ColorPickerState},
-    popover::Popover,
     slider::{SliderEvent, SliderState, SliderValue},
-    toolbar::Toolbar,
-    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, ClipboardItem, Context,
@@ -34,11 +30,10 @@ use crate::session::{
     AnnotationPick, CaptureIntent, CaptureSession, CropKey, ResizeHandle, SessionCommand,
 };
 use crate::settings::AppSettings;
-use gpui_kit::assets::IconName as LucideIcon;
 use snapit_capture::RgbaImage;
 use snapit_recorder::RecordFormat;
 use snapit_store::{
-    AnnotationTool, ToolbarItem, ToolbarSlot, WatermarkPreset, WatermarkTarget,
+    AnnotationTool, ToolbarItem, WatermarkPreset, WatermarkTarget,
 };
 
 mod input;

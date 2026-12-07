@@ -1,0 +1,232 @@
+//! Shared inline annotation style strip (color picker, size slider, arrow controls, delete).
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, Theme,
+    button::{Button, ButtonVariants as _},
+    color_picker::{ColorPicker, ColorPickerState},
+    h_flex,
+    popover::Popover,
+    slider::{Slider, SliderState},
+    v_flex,
+};
+use gpui_kit::{
+    App, ClickEvent, Div, Entity, Hsla, InteractiveElement as _, MouseButton, ParentElement as _,
+    SharedString, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
+};
+
+use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
+
+use super::toolbar_divider;
+
+pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
+
+pub struct ArrowStyleControls {
+    pub current: ArrowStyle,
+    pub on_select: ArrowStyleHandler,
+    pub current_path: ArrowPath,
+    pub on_select_path: ArrowPathHandler,
+}
+
+pub(super) fn arrow_style_label(style: ArrowStyle) -> String {
+    let key = match style {
+        ArrowStyle::Classic => "overlay.arrow.style.classic",
+        ArrowStyle::Hollow => "overlay.arrow.style.hollow",
+        ArrowStyle::Tapered => "overlay.arrow.style.tapered",
+        ArrowStyle::Barbed => "overlay.arrow.style.barbed",
+        ArrowStyle::Open => "overlay.arrow.style.open",
+        ArrowStyle::Dashed => "overlay.arrow.style.dashed",
+        ArrowStyle::Dot => "overlay.arrow.style.dot",
+        ArrowStyle::Double => "overlay.arrow.style.double",
+        ArrowStyle::HollowDouble => "overlay.arrow.style.hollow_double",
+    };
+    t!(key).to_string()
+}
+
+pub(super) fn arrow_path_toggle_label(path: ArrowPath) -> String {
+    let key = match path {
+        ArrowPath::Curve => "overlay.arrow.path.toggle_curve",
+        ArrowPath::Polyline => "overlay.arrow.path.toggle_polyline",
+    };
+    t!(key).to_string()
+}
+
+/// Compact inline style strip matching the live scroll-annotation bar:
+/// ColorPicker + 88 px Slider + value label + optional tool controls + Delete.
+#[allow(clippy::too_many_arguments)]
+pub fn render_annotation_style_bar(
+    id_prefix: &'static str,
+    active_tool: Tool,
+    size_value: f32,
+    color_picker: &Entity<ColorPickerState>,
+    size_slider: &Entity<SliderState>,
+    arrow_controls: Option<ArrowStyleControls>,
+    on_delete: Option<DeleteHandler>,
+    theme: &Theme,
+) -> Div {
+    let picker = ColorPicker::new(color_picker)
+        .with_size(px(14.))
+        .accessibility_label(t!("overlay.style").to_string())
+        .featured_colors(
+            annotate::COLORS
+                .into_iter()
+                .map(|color| Hsla::from(rgb(color)))
+                .collect(),
+        );
+    let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
+    let delete_label = t!("overlay.delete").to_string();
+    let arrow_controls = (active_tool == Tool::Arrow)
+        .then_some(arrow_controls)
+        .flatten();
+    let icon_color = theme.popover_foreground.to_rgb();
+
+    h_flex()
+        .h_full()
+        .justify_center()
+        .px_2()
+        .py_1()
+        .gap_2()
+        .items_center()
+        .when(active_tool.uses_color(), |this| this.child(picker))
+        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(value_label),
+        )
+        .when_some(arrow_controls, |this, controls| {
+            let current_style = controls.current;
+            let on_select = Rc::new(controls.on_select);
+            let current_style_label = arrow_style_label(current_style);
+            let trigger_preview = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    annotate::paint_arrow_style_preview(
+                        window,
+                        bounds,
+                        current_style,
+                        icon_color,
+                    );
+                },
+            )
+            .w(px(18.))
+            .h(px(14.));
+            let arrow_trigger = Button::new(SharedString::from(format!(
+                "{id_prefix}-arrow-style-btn"
+            )))
+            .small()
+            .ghost()
+            .compact()
+            .dropdown_caret(true)
+            .tooltip(current_style_label.clone())
+            .accessibility_label(current_style_label)
+            .child(trigger_preview);
+
+            let arrow_popover = Popover::new(SharedString::from(format!(
+                "{id_prefix}-arrow-style-popover"
+            )))
+            .p_1()
+            .trigger(arrow_trigger)
+            .content(move |_, _, cx| {
+                let popover_entity = cx.entity().clone();
+                let item_icon_color = cx.theme().popover_foreground.to_rgb();
+                let mut list = v_flex()
+                    .gap_0p5()
+                    .min_w(px(164.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for style in ArrowStyle::ALL {
+                    let on_select = on_select.clone();
+                    let popover_entity = popover_entity.clone();
+                    let label = arrow_style_label(style);
+                    let selected = current_style == style;
+                    let preview = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            annotate::paint_arrow_style_preview(
+                                window,
+                                bounds,
+                                style,
+                                item_icon_color,
+                            );
+                        },
+                    )
+                    .w(px(20.))
+                    .h(px(14.))
+                    .flex_none();
+                    list = list.child(
+                        Button::new(SharedString::from(format!(
+                            "{id_prefix}-arrow-{}",
+                            style.as_str()
+                        )))
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .selected(selected)
+                        .accessibility_label(label.clone())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(preview)
+                                .child(div().flex_1().text_left().text_xs().child(label)),
+                        )
+                        .on_click(move |event, window, cx| {
+                            on_select(style, event, window, cx);
+                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                        }),
+                    );
+                }
+                list
+            });
+
+            let current_path = controls.current_path;
+            let next_path = current_path.toggle();
+            let on_select_path = Rc::new(controls.on_select_path);
+            let path_label = arrow_path_toggle_label(current_path);
+            let path_preview = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    annotate::paint_arrow_path_preview(
+                        window,
+                        bounds,
+                        current_path,
+                        icon_color,
+                    );
+                },
+            )
+            .w(px(16.))
+            .h(px(14.));
+            let path_button = Button::new(SharedString::from(format!(
+                "{id_prefix}-arrow-path-toggle"
+            )))
+            .small()
+            .ghost()
+            .compact()
+            .tooltip(path_label.clone())
+            .accessibility_label(path_label)
+            .child(path_preview)
+            .on_click(move |event, window, cx| on_select_path(next_path, event, window, cx));
+
+            this.child(toolbar_divider(theme))
+                .child(arrow_popover)
+                .child(path_button)
+        })
+        .when_some(on_delete, |this, on_delete| {
+            this.child(
+                Button::new(SharedString::from(format!("{id_prefix}-delete")))
+                    .small()
+                    .ghost()
+                    .icon(LucideIcon::Trash)
+                    .tooltip(delete_label.clone())
+                    .accessibility_label(delete_label)
+                    .on_click(move |event, window, cx| on_delete(event, window, cx)),
+            )
+        })
+}

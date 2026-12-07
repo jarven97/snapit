@@ -355,6 +355,104 @@ impl ToolbarConfig {
         self.show_more = show;
     }
 
+    /// Move `slots[from]` so it sits immediately before `insert_before` in the
+    /// pre-removal coordinate space. `sanitize` cleans up any invalid dividers.
+    pub fn move_slot_to(&mut self, from: usize, insert_before: usize) -> bool {
+        if from >= self.slots.len() {
+            return false;
+        }
+        let before = self.slots.clone();
+        let slot = self.slots.remove(from);
+        let dest = if from < insert_before {
+            insert_before.saturating_sub(1)
+        } else {
+            insert_before
+        }
+        .min(self.slots.len());
+        self.slots.insert(dest, slot);
+        self.sanitize();
+        self.slots != before
+    }
+
+    /// Restore `item` from `hidden` into `slots` right before `insert_before`.
+    pub fn show_item_at(&mut self, item: ToolbarItem, insert_before: usize) -> bool {
+        let Some(pos) = self.hidden.iter().position(|candidate| *candidate == item) else {
+            return false;
+        };
+        self.hidden.remove(pos);
+        let dest = insert_before.min(self.slots.len());
+        self.slots.insert(dest, ToolbarSlot::Item(item));
+        self.sanitize();
+        true
+    }
+
+    /// Enable the More button and place it immediately before `insert_before`.
+    pub fn show_more_at(&mut self, insert_before: usize) -> bool {
+        let before_slots = self.slots.clone();
+        let before_show = self.show_more;
+        let mut dest = insert_before.min(self.slots.len());
+        if let Some(old_ix) = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, ToolbarSlot::More))
+        {
+            self.slots.remove(old_ix);
+            if old_ix < dest {
+                dest = dest.saturating_sub(1);
+            }
+        }
+        let dest = dest.min(self.slots.len());
+        self.slots.insert(dest, ToolbarSlot::More);
+        self.show_more = true;
+        self.sanitize();
+        self.show_more != before_show || self.slots != before_slots
+    }
+
+    /// Insert a divider right before `insert_before`; `sanitize` rejects
+    /// leading, trailing, or duplicate consecutive dividers.
+    pub fn insert_divider_at(&mut self, insert_before: usize) -> bool {
+        let before = self.slots.clone();
+        let dest = insert_before.min(self.slots.len());
+        self.slots.insert(dest, ToolbarSlot::Divider);
+        self.sanitize();
+        self.slots != before
+    }
+
+    /// Hide `slots[index]` into `hidden`, optionally at a specific `pool_pos`.
+    pub fn hide_item_at_pool_pos(&mut self, index: usize, pool_pos: Option<usize>) -> bool {
+        let Some(ToolbarSlot::Item(item)) = self.slots.get(index).copied() else {
+            return false;
+        };
+        if self.visible_item_count() <= 1 {
+            return false;
+        }
+        self.slots.remove(index);
+        if !self.hidden.contains(&item) {
+            let dest = pool_pos.unwrap_or(self.hidden.len()).min(self.hidden.len());
+            self.hidden.insert(dest, item);
+        }
+        self.sanitize();
+        true
+    }
+
+    /// Reorder a hidden item inside `hidden` right before `insert_before` in
+    /// the pre-removal coordinate space.
+    pub fn move_hidden_item(&mut self, item: ToolbarItem, insert_before: usize) -> bool {
+        let Some(from) = self.hidden.iter().position(|candidate| *candidate == item) else {
+            return false;
+        };
+        let before = self.hidden.clone();
+        self.hidden.remove(from);
+        let dest = if from < insert_before {
+            insert_before.saturating_sub(1)
+        } else {
+            insert_before
+        }
+        .min(self.hidden.len());
+        self.hidden.insert(dest, item);
+        self.hidden != before
+    }
+
     /// Projects annotation tool ordering and visibility onto `AnnotationConfig`
     /// so scroll-capture and image-editor toolbars stay consistent.
     pub fn sync_annotation_toolbar(&self, annotations: &mut AnnotationConfig) {
@@ -493,5 +591,78 @@ mod tests {
 
         config.capture.toolbar.reset();
         assert!(config.capture.toolbar.is_default());
+    }
+
+    #[test]
+    fn toolbar_config_dnd_methods_handle_reordering_showing_hiding_and_dividers() {
+        let mut tb = ToolbarConfig::default();
+
+        // move_slot_to: moving left, moving right, moving to end, no-op on self
+        let copy_ix = tb
+            .slots
+            .iter()
+            .position(|slot| *slot == ToolbarSlot::Item(ToolbarItem::Copy))
+            .unwrap();
+        assert!(!tb.move_slot_to(copy_ix, copy_ix));
+        assert!(!tb.move_slot_to(copy_ix, copy_ix + 1));
+        assert!(tb.move_slot_to(copy_ix, 0));
+        assert_eq!(tb.slots[0], ToolbarSlot::Item(ToolbarItem::Copy));
+        let len = tb.slots.len();
+        assert!(tb.move_slot_to(0, len));
+        assert_eq!(tb.slots.last(), Some(&ToolbarSlot::Item(ToolbarItem::Copy)));
+
+        // move_slot_to cleans up adjacent dividers via sanitize
+        assert!(tb.insert_divider_at(1));
+        assert_eq!(tb.slots[1], ToolbarSlot::Divider);
+        assert!(!tb.insert_divider_at(0));
+        assert!(!tb.insert_divider_at(1));
+        assert!(!tb.insert_divider_at(2));
+        assert!(!tb.insert_divider_at(tb.slots.len()));
+
+        // hide_item_at_pool_pos and move_hidden_item
+        assert!(tb.hide_item_at_pool_pos(0, None));
+        let first_hidden = tb.hidden[0];
+        let second_ix = tb
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
+            .unwrap();
+        assert!(tb.hide_item_at_pool_pos(second_ix, Some(0)));
+        assert_eq!(tb.hidden.len(), 2);
+        let top_hidden = tb.hidden[0];
+        assert_ne!(top_hidden, first_hidden);
+        assert!(tb.move_hidden_item(top_hidden, 2));
+        assert_eq!(tb.hidden, vec![first_hidden, top_hidden]);
+        assert!(!tb.move_hidden_item(ToolbarItem::Copy, 0));
+
+        // show_item_at
+        assert!(tb.show_item_at(top_hidden, 0));
+        assert_eq!(tb.slots[0], ToolbarSlot::Item(top_hidden));
+        assert!(!tb.show_item_at(top_hidden, 0));
+
+        // show_more_at
+        tb.set_show_more(false);
+        assert!(tb.show_more_at(1));
+        assert!(tb.show_more);
+        assert_eq!(tb.slots[1], ToolbarSlot::More);
+        let end = tb.slots.len();
+        assert!(tb.show_more_at(end));
+        assert_eq!(tb.slots.last(), Some(&ToolbarSlot::More));
+
+        // Refuse hiding the last visible item
+        while tb.visible_item_count() > 1 {
+            let ix = tb
+                .slots
+                .iter()
+                .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
+                .unwrap();
+            assert!(tb.hide_item_at_pool_pos(ix, None));
+        }
+        let last_ix = tb
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
+            .unwrap();
+        assert!(!tb.hide_item_at_pool_pos(last_ix, None));
     }
 }

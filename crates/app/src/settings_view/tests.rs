@@ -257,3 +257,119 @@ fn settings_page_indices_match_render_order() {
     assert_eq!(SettingsPage::History.index(), 6);
     assert_eq!(SettingsPage::About.index(), 7);
 }
+
+#[test]
+fn toolbar_two_block_drag_and_drop_rules_reorder_hide_restore_and_group() {
+    use super::toolbar_editor::{ToolbarDragPayload, apply_drop_on_pool, apply_drop_on_top};
+    use snapit_store::{ToolbarConfig, ToolbarItem, ToolbarSlot};
+
+    let mut tb = ToolbarConfig::default();
+    let copy_ix = tb
+        .slots
+        .iter()
+        .position(|slot| *slot == ToolbarSlot::Item(ToolbarItem::Copy))
+        .unwrap();
+
+    // Dragging an item left/right inside top block, or onto itself.
+    assert!(!apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: copy_ix,
+            slot: ToolbarSlot::Item(ToolbarItem::Copy),
+        },
+        copy_ix,
+        false,
+    ));
+    assert!(apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: copy_ix,
+            slot: ToolbarSlot::Item(ToolbarItem::Copy),
+        },
+        0,
+        false,
+    ));
+    assert_eq!(tb.slots[0], ToolbarSlot::Item(ToolbarItem::Copy));
+    assert!(apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: 0,
+            slot: ToolbarSlot::Item(ToolbarItem::Copy),
+        },
+        2,
+        false,
+    ));
+    assert_eq!(tb.slots[2], ToolbarSlot::Item(ToolbarItem::Copy));
+
+    // Dragging item from top block to bottom pool hides it.
+    assert!(apply_drop_on_pool(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: 2,
+            slot: ToolbarSlot::Item(ToolbarItem::Copy),
+        },
+        None,
+    ));
+    assert_eq!(tb.hidden, vec![ToolbarItem::Copy]);
+
+    // Dragging hidden item back to a specific top slot restores it there.
+    assert!(apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::HiddenItem(ToolbarItem::Copy),
+        1,
+        false,
+    ));
+    assert_eq!(tb.slots[1], ToolbarSlot::Item(ToolbarItem::Copy));
+    assert!(tb.hidden.is_empty());
+
+    // Dragging More to bottom pool disables show_more; dragging it back enables and places it.
+    let more_ix = tb
+        .slots
+        .iter()
+        .position(|slot| *slot == ToolbarSlot::More)
+        .unwrap();
+    assert!(apply_drop_on_pool(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: more_ix,
+            slot: ToolbarSlot::More,
+        },
+        None,
+    ));
+    assert!(!tb.show_more);
+    assert!(apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::HiddenMore,
+        2,
+        false,
+    ));
+    assert!(tb.show_more);
+    assert_eq!(tb.slots[2], ToolbarSlot::More);
+
+    // Dragging NewDivider onto slot 1 inserts divider before slot 1; trailing divider is ignored.
+    let end_ix = tb.slots.len();
+    assert!(!apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::NewDivider,
+        end_ix,
+        true,
+    ));
+    assert!(apply_drop_on_top(
+        &mut tb,
+        ToolbarDragPayload::NewDivider,
+        1,
+        false,
+    ));
+    assert_eq!(tb.slots[1], ToolbarSlot::Divider);
+
+    // Dragging a Divider down to bottom pool removes it.
+    assert!(apply_drop_on_pool(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: 1,
+            slot: ToolbarSlot::Divider,
+        },
+        None,
+    ));
+    assert_ne!(tb.slots[1], ToolbarSlot::Divider);
+}
