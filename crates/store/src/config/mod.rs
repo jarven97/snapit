@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 mod annotation;
+mod annotation_styles;
 mod watermark;
 #[cfg(test)]
 mod tests;

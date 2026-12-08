@@ -14,6 +14,7 @@ use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
 use super::raster_text::draw_text_styled;
+use super::spotlight::{apply_spotlights_hdr, apply_spotlights_rgba, stroke_spotlight_border};
 use super::step::draw_step_styled;
 use super::{Shape, Style};
 
@@ -27,6 +28,16 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return;
+    }
+    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            _ => None,
+        })
+        .collect();
+    if !spotlights.is_empty() {
+        apply_spotlights_rgba(image, &spotlights, scale);
     }
     let bounds = vector_pixel_bounds(shapes, scale, width, height);
     let mut layer = bounds.and_then(|rect| Pixmap::new(rect.width, rect.height));
@@ -102,7 +113,7 @@ pub(crate) fn bake_strip(
                 | Shape::Arrow { style, .. }
                 | Shape::Line { style, .. }
                 | Shape::Pen { style, .. } => style.size * scale * 4.0 + 32.0,
-                Shape::Mosaic { .. } => 0.0,
+                Shape::Mosaic { .. } | Shape::Spotlight { .. } => 0.0,
             };
             size.ceil().max(64.0) as u32
         })
@@ -176,6 +187,16 @@ pub fn bake_hdr(
         None => None,
     };
     let mut raw = image.into_bytes();
+    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            _ => None,
+        })
+        .collect();
+    if !spotlights.is_empty() {
+        apply_spotlights_hdr(&mut raw, width, height, &spotlights, scale);
+    }
     let mut has_vector = false;
     let flush_vector = |layer: &mut Pixmap, bounds: PixelRect, raw: &mut [u8]| {
         blend_hdr_srgb(
@@ -381,6 +402,7 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             style.size,
             style.color,
         ),
+        Shape::Spotlight { from, to, .. } => stroke_spotlight_border(layer, *from, *to, scale),
         Shape::Mosaic { .. } => unreachable!(),
     }
 }

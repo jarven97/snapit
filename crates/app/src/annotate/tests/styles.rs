@@ -122,3 +122,19 @@ fn step_letters_callout_tail_and_reset_counter_work() {
     let painted = img.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
     assert!(painted > 400);
 }
+
+#[test]
+fn spotlight_dims_exterior_and_preserves_highlighted_region() {
+    let mut img = solid(100, 80, [200, 200, 200, 255]);
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Spotlight);
+    layer.set_size(60.0);
+    layer.pointer_down(20.0, 20.0);
+    layer.pointer_move(60.0, 60.0);
+    layer.pointer_up();
+    bake(&mut img, layer.committed(), 1.0);
+
+    // Inside spotlight stays bright (200), outside is dimmed (~80).
+    assert_eq!(img.get_pixel(40, 40).0[0], 200);
+    assert!(img.get_pixel(5, 5).0[0] < 100);
+}
