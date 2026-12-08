@@ -190,6 +190,16 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     }
     let unknown_text = Config::from_toml("[annotations]\ntext_style = \"neon\"\n").unwrap();
     assert_eq!(unknown_text.annotations.text_style, TextStyle::Plain);
+
+    for style in StepStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.step_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.step_style, style);
+    }
+    let unknown_step = Config::from_toml("[annotations]\nstep_style = \"roman\"\n").unwrap();
+    assert_eq!(unknown_step.annotations.step_style, StepStyle::Number);
 }
 
 #[test]

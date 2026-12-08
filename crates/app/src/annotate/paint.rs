@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill,
-    font, point, px, rgb, size,
+    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window, fill, font,
+    point, px, rgb, size,
 };
 
 use snapit_store::PenStyle;
@@ -11,12 +11,13 @@ use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
+use super::step::paint_gpui_step_styled;
 use super::text::paint_gpui_text_styled;
 #[cfg(test)]
 use super::text::styled_text_runs;
 use super::mosaic::*;
 use super::mosaic_blur::mosaic_styled_blocks;
-use super::{HANDLE_SIZE, Layer, Shape, Style, utf16_range_to_byte};
+use super::{HANDLE_SIZE, Layer, Shape, utf16_range_to_byte};
 
 pub(crate) fn paint_layer(
     layer: &Layer,
@@ -260,10 +261,25 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     scaled,
                 );
             }
-            Shape::Step { at, number, style } => {
+            Shape::Step {
+                at,
+                number,
+                step_style,
+                tail,
+                style,
+            } => {
                 let mut scaled = *style;
                 scaled.size *= zoom;
-                paint_gpui_step(window, cx, origin, z(*at), *number, scaled);
+                paint_gpui_step_styled(
+                    window,
+                    cx,
+                    origin,
+                    z(*at),
+                    *number,
+                    *step_style,
+                    tail.map(z),
+                    scaled,
+                );
             }
         }
     }
@@ -456,45 +472,7 @@ pub(super) fn text_runs(shown: &str, marked: Option<Range<usize>>, color: Hsla) 
     styled_text_runs(shown, marked, color, false)
 }
 
-fn paint_gpui_step(
-    window: &mut Window,
-    cx: &mut App,
-    origin: Point<Pixels>,
-    at: [f32; 2],
-    number: u32,
-    style: Style,
-) {
-    let r = px(style.size);
-    let color = rgb(style.color);
-    let center = gpui_pt(origin, at);
-    let bounds = Bounds::new(point(center.x - r, center.y - r), size(r * 2., r * 2.));
-    window.paint_quad(fill(bounds, color).corner_radii(r));
-    let label = number.to_string();
-    let run = TextRun {
-        len: label.len(),
-        font: font(".SystemUIFont").bold(),
-        color: rgb(0xFFFFFF).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let font_size = px((style.size * 0.9).max(8.0));
-    let line = window
-        .text_system()
-        .shape_line(label.into(), font_size, &[run], None);
-    let line_height = line.ascent + line.descent;
-    let cap_height = line
-        .runs
-        .first()
-        .map(|run| window.text_system().cap_height(run.font_id, font_size))
-        .filter(|height| *height > px(0.))
-        .unwrap_or(font_size * 0.72);
-    let text_origin = point(
-        center.x - line.width() / 2.,
-        center.y + cap_height / 2. - line.ascent,
-    );
-    let _ = line.paint(text_origin, line_height, TextAlign::Left, None, window, cx);
-}
+
 
 pub(super) fn gpui_pt(origin: Point<Pixels>, p: [f32; 2]) -> Point<Pixels> {
     point(origin.x + px(p[0]), origin.y + px(p[1]))

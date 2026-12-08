@@ -103,6 +103,20 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_step_style(
+        &mut self,
+        step_style: annotate::StepStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_step_style(step_style);
+        cx.notify();
+    }
+
+    pub fn reset_annotation_step_counter(&mut self, cx: &mut Context<Self>) {
+        self.annotations.reset_step_counter();
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,

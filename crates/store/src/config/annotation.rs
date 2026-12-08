@@ -388,6 +388,76 @@ fn deserialize_text_style<'de, D: serde::Deserializer<'de>>(
     Ok(TextStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual style for step / sequence badge annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStyle {
+    /// Circular numeric badge (1, 2, 3...).
+    #[default]
+    Number,
+    /// Circular alphabetic badge (A, B, C...).
+    Letter,
+    /// Numeric badge with a draggable pointer tail.
+    NumberCallout,
+    /// Alphabetic badge with a draggable pointer tail.
+    LetterCallout,
+}
+
+impl StepStyle {
+    pub const ALL: [Self; 4] = [
+        Self::Number,
+        Self::Letter,
+        Self::NumberCallout,
+        Self::LetterCallout,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::Letter => "letter",
+            Self::NumberCallout => "numbercallout",
+            Self::LetterCallout => "lettercallout",
+        }
+    }
+
+    pub const fn is_letter(self) -> bool {
+        matches!(self, Self::Letter | Self::LetterCallout)
+    }
+
+    pub const fn is_callout(self) -> bool {
+        matches!(self, Self::NumberCallout | Self::LetterCallout)
+    }
+
+    pub fn format_label(self, number: u32) -> String {
+        if !self.is_letter() {
+            return number.to_string();
+        }
+        let mut n = number.max(1);
+        let mut chars = Vec::new();
+        while n > 0 {
+            n -= 1;
+            chars.push((b'A' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        chars.reverse();
+        chars.into_iter().collect()
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_step_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<StepStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(StepStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -520,6 +590,8 @@ pub struct AnnotationConfig {
     pub text_style: TextStyle,
     #[serde(default = "default_step")]
     pub step: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_step_style")]
+    pub step_style: StepStyle,
     /// Display order of annotation tools across screenshot, scroll-capture, and editor toolbars.
     #[serde(
         default = "default_toolbar_order",
@@ -641,6 +713,7 @@ impl AnnotationConfig {
         self.text = defaults.text;
         self.text_style = defaults.text_style;
         self.step = defaults.step;
+        self.step_style = defaults.step_style;
     }
 }
 
@@ -662,6 +735,7 @@ impl Default for AnnotationConfig {
             text: style(AnnotationTool::Text),
             text_style: TextStyle::default(),
             step: style(AnnotationTool::Step),
+            step_style: StepStyle::default(),
             toolbar_order: default_toolbar_order(),
             toolbar_hidden: Vec::new(),
         }

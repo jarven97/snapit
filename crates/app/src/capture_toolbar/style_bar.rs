@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 
 use crate::annotate::{
-    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, TextStyle, Tool,
+    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextStyle,
+    Tool,
 };
 
 use super::toolbar_divider;
@@ -31,6 +32,8 @@ pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut
 pub type PenStyleHandler = Box<dyn Fn(PenStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type MosaicStyleHandler = Box<dyn Fn(MosaicStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type TextStyleHandler = Box<dyn Fn(TextStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type StepStyleHandler = Box<dyn Fn(StepStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ResetStepHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
@@ -46,6 +49,9 @@ pub struct ArrowStyleControls {
     pub on_select_mosaic_style: MosaicStyleHandler,
     pub current_text_style: TextStyle,
     pub on_select_text_style: TextStyleHandler,
+    pub current_step_style: StepStyle,
+    pub on_select_step_style: StepStyleHandler,
+    pub on_reset_step: Option<ResetStepHandler>,
     pub current_path: ArrowPath,
     pub on_select_path: ArrowPathHandler,
 }
@@ -116,6 +122,16 @@ pub(super) fn text_style_label(style: TextStyle) -> String {
         TextStyle::Bold => "overlay.text.style.bold",
         TextStyle::Pill => "overlay.text.style.pill",
         TextStyle::Outlined => "overlay.text.style.outlined",
+    };
+    t!(key).to_string()
+}
+
+pub(super) fn step_style_label(style: StepStyle) -> String {
+    let key = match style {
+        StepStyle::Number => "overlay.step.style.number",
+        StepStyle::Letter => "overlay.step.style.letter",
+        StepStyle::NumberCallout => "overlay.step.style.number_callout",
+        StepStyle::LetterCallout => "overlay.step.style.letter_callout",
     };
     t!(key).to_string()
 }
@@ -241,10 +257,17 @@ pub fn render_annotation_style_bar(
     let show_pen_style = active_tool == Tool::Pen;
     let show_mosaic_style = active_tool == Tool::Mosaic;
     let show_text_style = active_tool == Tool::Text;
+    let show_step_style = active_tool == Tool::Step;
     let show_path_toggle = matches!(active_tool, Tool::Arrow | Tool::Line);
     let arrow_controls = matches!(
         active_tool,
-        Tool::Rect | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Mosaic | Tool::Text
+        Tool::Rect
+            | Tool::Arrow
+            | Tool::Line
+            | Tool::Pen
+            | Tool::Mosaic
+            | Tool::Text
+            | Tool::Step
     )
     .then_some(arrow_controls)
     .flatten();
@@ -344,6 +367,30 @@ pub fn render_annotation_style_bar(
                 annotate::paint_text_style_preview,
                 controls.on_select_text_style,
             );
+            let step_popover = style_grid_popover(
+                id_prefix,
+                "step",
+                &StepStyle::ALL,
+                2,
+                24.0,
+                controls.current_step_style,
+                icon_color,
+                StepStyle::as_str,
+                step_style_label,
+                annotate::paint_step_style_preview,
+                controls.on_select_step_style,
+            );
+            let reset_step_btn = controls.on_reset_step.map(|on_reset| {
+                let label = t!("overlay.step.reset").to_string();
+                Button::new(SharedString::from(format!("{id_prefix}-step-reset")))
+                    .small()
+                    .ghost()
+                    .compact()
+                    .icon(LucideIcon::RotateCcw)
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .on_click(move |event, window, cx| on_reset(event, window, cx))
+            });
 
             let current_path = controls.current_path;
             let next_path = current_path.toggle();
@@ -375,6 +422,10 @@ pub fn render_annotation_style_bar(
                 .when(show_pen_style, |this| this.child(pen_popover))
                 .when(show_mosaic_style, |this| this.child(mosaic_popover))
                 .when(show_text_style, |this| this.child(text_popover))
+                .when(show_step_style, |this| {
+                    this.child(step_popover)
+                        .when_some(reset_step_btn, |this, btn| this.child(btn))
+                })
                 .when(show_path_toggle, |this| this.child(path_button))
         })
         .when_some(on_delete, |this, on_delete| {

@@ -189,6 +189,9 @@ impl Shape {
                 }
                 handles.push(Handle::End, *to);
             }
+            Self::Step { tail: Some(tip), .. } => {
+                handles.push(Handle::End, *tip);
+            }
             _ => {}
         }
         handles
@@ -248,6 +251,9 @@ impl Shape {
                 }
                 _ => {}
             },
+            Self::Step { tail: Some(tip), .. } if handle == Handle::End => {
+                *tip = [x, y];
+            }
             _ => {}
         }
     }

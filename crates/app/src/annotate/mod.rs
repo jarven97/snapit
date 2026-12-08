@@ -6,7 +6,9 @@
 
 use std::{ops::Range, sync::Arc};
 
-pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, TextStyle};
+pub use snapit_store::{
+    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextStyle,
+};
 use snapit_store::AnnotationConfig;
 
 mod arrow;
@@ -15,6 +17,7 @@ use arrow::*;
 mod edit;
 mod geom;
 mod handles;
+mod ime;
 mod line;
 mod mosaic;
 mod mosaic_blur;
@@ -25,6 +28,7 @@ mod raster;
 mod raster_text;
 mod rect;
 mod shape;
+mod step;
 mod text;
 #[cfg(test)]
 mod tests;
@@ -33,11 +37,12 @@ pub use paint::draft_text_bounds_for_range;
 pub(crate) use line::paint_line_style_preview;
 pub(crate) use mosaic_blur::paint_mosaic_style_preview;
 pub(crate) use rect::paint_rect_style_preview;
+pub(crate) use step::paint_step_style_preview;
 pub(crate) use text::paint_text_style_preview;
 pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped, paint_pen_style_preview};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
-use edit::utf16_range_to_byte;
+use ime::utf16_range_to_byte;
 use geom::{aabb, constrain_angle_45, constrain_square, length};
 use handles::MAX_HANDLES;
 pub use shape::{EditStart, Handle, Shape, Style, Tool};
@@ -134,6 +139,8 @@ pub struct Layer {
     /// slider drag emits one change per pixel, and each of those must not cost
     /// its own undo step: the run shares the snapshot taken by its first edit.
     style_run: Option<usize>,
+    /// Optional override set when the user clicks "Reset numbering" for Step badges.
+    step_next_override: Option<u32>,
 }
 
 /// Absolute drag state: every move rebuilds the shape from `original`, so the
@@ -398,12 +405,21 @@ impl Layer {
             }
             Tool::Step => {
                 let number = self.next_step();
+                let step_style = self.defaults.step_style;
+                let tail = step_style
+                    .is_callout()
+                    .then(|| step::default_callout_tail(p, style.size));
                 self.snapshot();
                 Arc::make_mut(&mut self.shapes).push(Shape::Step {
                     at: p,
                     number,
+                    step_style,
+                    tail,
                     style,
                 });
+                if self.step_next_override.is_some() {
+                    self.step_next_override = Some(number + 1);
+                }
                 // A stamp is finished the moment it lands: pick it like the
                 // drag-drawn shapes so it can be restyled or deleted at once.
                 self.selected = Some(self.shapes.len() - 1);
@@ -574,6 +590,7 @@ impl Layer {
         self.history.clear();
         self.redo_stack.clear();
         self.style_run = None;
+        self.step_next_override = None;
     }
 
     /// Shift every stroke so annotations stay anchored to the frozen screen
@@ -660,6 +677,9 @@ impl Layer {
     }
 
     fn next_step(&self) -> u32 {
+        if let Some(next) = self.step_next_override {
+            return next;
+        }
         self.shapes
             .iter()
             .filter_map(|shape| match shape {

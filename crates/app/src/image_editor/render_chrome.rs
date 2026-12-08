@@ -604,6 +604,26 @@ impl ImageEditorView {
                                     });
                                 })
                             },
+                            current_step_style: self.annotations.step_style(),
+                            on_select_step_style: {
+                                let step_view = arrow_view.clone();
+                                Box::new(move |style, _, _, cx| {
+                                    step_view.update(cx, |this, cx| {
+                                        this.annotations.set_step_style(style);
+                                        this.persist_defaults(cx);
+                                        cx.notify();
+                                    });
+                                })
+                            },
+                            on_reset_step: Some({
+                                let reset_view = arrow_view.clone();
+                                Box::new(move |_, _, cx| {
+                                    reset_view.update(cx, |this, cx| {
+                                        this.annotations.reset_step_counter();
+                                        cx.notify();
+                                    });
+                                })
+                            }),
                             current_path: self.annotations.arrow_path(),
                             on_select_path: {
                                 let path_view = arrow_view;

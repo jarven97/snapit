@@ -390,6 +390,28 @@ impl OverlayView {
                                         });
                                     })
                                 },
+                                current_step_style: self.session.read(cx).annotations().step_style(),
+                                on_select_step_style: {
+                                    let step_overlay = overlay.clone();
+                                    Box::new(move |style, _, _, cx| {
+                                        step_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_step_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
+                                on_reset_step: Some({
+                                    let reset_overlay = overlay.clone();
+                                    Box::new(move |_, _, cx| {
+                                        reset_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.reset_annotation_step_counter(cx)
+                                            });
+                                        });
+                                    })
+                                }),
                                 current_path: self.session.read(cx).annotations().arrow_path(),
                                 on_select_path: {
                                     let path_overlay = overlay.clone();
