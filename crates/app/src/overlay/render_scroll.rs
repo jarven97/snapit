@@ -183,6 +183,23 @@ impl OverlayView {
                 &self.color_picker,
                 &self.size_sliders[active.style_index()],
                 Some(capture_toolbar::ArrowStyleControls {
+                    current_rect_style: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::RectStyle::Outline, Layer::rect_style),
+                    on_select_rect_style: {
+                        let rect_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            rect_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_rect_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                     current: arrow_style,
                     on_select: {
                         let arrow_overlay = overlay.clone();

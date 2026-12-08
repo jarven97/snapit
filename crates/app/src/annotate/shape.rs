@@ -1,6 +1,6 @@
 //! Annotation tools, styles, handles, shape geometry, and hit-testing.
 
-use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle};
+use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, RectStyle};
 
 use super::arrow::*;
 pub(super) use super::geom::{
@@ -8,6 +8,7 @@ pub(super) use super::geom::{
     point_to_segment, rebuild_shifted, span,
 };
 use super::line::{line_bounds_extra, line_hits};
+use super::rect::rect_hits;
 use super::{BEND_SNAP_STRAIGHT, HANDLE_HIT, HIT_SLACK, MIN_SPAN};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,6 +176,7 @@ pub enum Shape {
     Rect {
         from: [f32; 2],
         to: [f32; 2],
+        rect_style: RectStyle,
         style: Style,
     },
     Arrow {
@@ -619,16 +621,12 @@ impl Shape {
 
     pub(super) fn hits(&self, x: f32, y: f32) -> bool {
         match self {
-            Self::Rect { from, to, style } => {
-                // A rect is a hollow outline: only its four edges are pickable,
-                // so clicking the empty middle deselects instead.
-                let (bx, by, w, h) = aabb(*from, *to);
-                let slack = (style.size / 2.0 + HIT_SLACK).max(8.0);
-                let corners = [[bx, by], [bx + w, by], [bx + w, by + h], [bx, by + h]];
-                corners.iter().enumerate().any(|(ix, start)| {
-                    point_to_segment(x, y, *start, corners[(ix + 1) % 4]) <= slack
-                })
-            }
+            Self::Rect {
+                from,
+                to,
+                rect_style,
+                style,
+            } => rect_hits(*from, *to, *rect_style, style.size, x, y),
             Self::Mosaic { from, to, style } => {
                 let (bx, by, w, h) = aabb(*from, *to);
                 let slack = (style.size / 2.0 + HIT_SLACK).max(8.0);

@@ -318,6 +318,18 @@ impl OverlayView {
                             &self.color_picker,
                             &self.size_sliders[active_tool.style_index()],
                             Some(capture_toolbar::ArrowStyleControls {
+                                current_rect_style: self.session.read(cx).annotations().rect_style(),
+                                on_select_rect_style: {
+                                    let rect_overlay = overlay.clone();
+                                    Box::new(move |style, _, _, cx| {
+                                        rect_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_rect_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
                                 current: arrow_style,
                                 on_select: {
                                     let arrow_overlay = overlay.clone();

@@ -147,6 +147,16 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     assert_eq!(LineStyle::parse("bar-ends"), Some(LineStyle::BarEnds));
     let unknown = Config::from_toml("[annotations]\nline_style = \"zigzag\"\n").unwrap();
     assert_eq!(unknown.annotations.line_style, LineStyle::Solid);
+
+    for style in RectStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.rect_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.rect_style, style);
+    }
+    let unknown_rect = Config::from_toml("[annotations]\nrect_style = \"star\"\n").unwrap();
+    assert_eq!(unknown_rect.annotations.rect_style, RectStyle::Outline);
 }
 
 #[test]

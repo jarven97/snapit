@@ -17,16 +17,19 @@ use gpui_kit::{
     SharedString, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, Tool};
+use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, RectStyle, Tool};
 
 use super::toolbar_divider;
 
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type RectStyleHandler = Box<dyn Fn(RectStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
+    pub current_rect_style: RectStyle,
+    pub on_select_rect_style: RectStyleHandler,
     pub current: ArrowStyle,
     pub on_select: ArrowStyleHandler,
     pub current_line_style: LineStyle,
@@ -64,6 +67,18 @@ pub(super) fn line_style_label(style: LineStyle) -> String {
     t!(key).to_string()
 }
 
+pub(super) fn rect_style_label(style: RectStyle) -> String {
+    let key = match style {
+        RectStyle::Outline => "overlay.rect.style.outline",
+        RectStyle::Rounded => "overlay.rect.style.rounded",
+        RectStyle::Ellipse => "overlay.rect.style.ellipse",
+        RectStyle::Dashed => "overlay.rect.style.dashed",
+        RectStyle::FilledRect => "overlay.rect.style.filled_rect",
+        RectStyle::FilledEllipse => "overlay.rect.style.filled_ellipse",
+    };
+    t!(key).to_string()
+}
+
 pub(super) fn arrow_path_toggle_label(path: ArrowPath) -> String {
     let key = match path {
         ArrowPath::Curve => "overlay.arrow.path.toggle_curve",
@@ -96,9 +111,11 @@ pub fn render_annotation_style_bar(
         );
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
+    let show_rect_style = active_tool == Tool::Rect;
     let show_arrow_style = active_tool == Tool::Arrow;
     let show_line_style = active_tool == Tool::Line;
-    let arrow_controls = matches!(active_tool, Tool::Arrow | Tool::Line)
+    let show_path_toggle = matches!(active_tool, Tool::Arrow | Tool::Line);
+    let arrow_controls = matches!(active_tool, Tool::Rect | Tool::Arrow | Tool::Line)
         .then_some(arrow_controls)
         .flatten();
     let icon_color = theme.popover_foreground.to_rgb();
@@ -313,10 +330,94 @@ pub fn render_annotation_style_bar(
             .child(path_preview)
             .on_click(move |event, window, cx| on_select_path(next_path, event, window, cx));
 
+            let current_rect_style = controls.current_rect_style;
+            let on_select_rect_style = Rc::new(controls.on_select_rect_style);
+            let current_rect_label = rect_style_label(current_rect_style);
+            let rect_trigger_preview = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    annotate::paint_rect_style_preview(
+                        window,
+                        bounds,
+                        current_rect_style,
+                        icon_color,
+                    );
+                },
+            )
+            .w(px(18.))
+            .h(px(14.));
+            let rect_trigger = Button::new(SharedString::from(format!(
+                "{id_prefix}-rect-style-btn"
+            )))
+            .small()
+            .ghost()
+            .compact()
+            .dropdown_caret(true)
+            .tooltip(current_rect_label.clone())
+            .accessibility_label(current_rect_label)
+            .child(rect_trigger_preview);
+
+            let rect_popover = Popover::new(SharedString::from(format!(
+                "{id_prefix}-rect-style-popover"
+            )))
+            .p_1()
+            .trigger(rect_trigger)
+            .content(move |_, _, cx| {
+                let popover_entity = cx.entity().clone();
+                let item_icon_color = cx.theme().popover_foreground.to_rgb();
+                let mut grid = v_flex()
+                    .gap_0p5()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for row_styles in RectStyle::ALL.chunks(3) {
+                    let mut row = h_flex().gap_0p5().items_center();
+                    for &style in row_styles {
+                        let on_select = on_select_rect_style.clone();
+                        let popover_entity = popover_entity.clone();
+                        let label = rect_style_label(style);
+                        let selected = current_rect_style == style;
+                        let preview = canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                annotate::paint_rect_style_preview(
+                                    window,
+                                    bounds,
+                                    style,
+                                    item_icon_color,
+                                );
+                            },
+                        )
+                        .w(px(24.))
+                        .h(px(16.))
+                        .flex_none();
+                        row = row.child(
+                            Button::new(SharedString::from(format!(
+                                "{id_prefix}-rect-{}",
+                                style.as_str()
+                            )))
+                            .small()
+                            .ghost()
+                            .compact()
+                            .selected(selected)
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .child(preview)
+                            .on_click(move |event, window, cx| {
+                                on_select(style, event, window, cx);
+                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                            }),
+                        );
+                    }
+                    grid = grid.child(row);
+                }
+                grid
+            });
+
             this.child(toolbar_divider(theme))
+                .when(show_rect_style, |this| this.child(rect_popover))
                 .when(show_arrow_style, |this| this.child(arrow_popover))
                 .when(show_line_style, |this| this.child(line_popover))
-                .child(path_button)
+                .when(show_path_toggle, |this| this.child(path_button))
         })
         .when_some(on_delete, |this, on_delete| {
             this.child(

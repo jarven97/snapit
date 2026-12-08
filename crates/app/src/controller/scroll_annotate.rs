@@ -497,6 +497,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_rect_style(
+        &mut self,
+        rect_style: crate::annotate::RectStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_rect_style(rect_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_style(
         &mut self,
         arrow_style: crate::annotate::ArrowStyle,

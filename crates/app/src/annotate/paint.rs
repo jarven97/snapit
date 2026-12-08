@@ -7,6 +7,7 @@ use gpui_kit::{
 
 use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
+use super::rect::paint_gpui_rect_styled;
 use super::mosaic::*;
 use super::{HANDLE_SIZE, Layer, Shape, Style, aabb, utf16_range_to_byte};
 
@@ -86,10 +87,15 @@ pub(crate) fn paint_layer_zoomed_clipped(
             continue;
         }
         match shape {
-            Shape::Rect { from, to, style } => {
-                if let Some(bounds) = gpui_aabb(origin, z(*from), z(*to)) {
-                    stroke_gpui_rect(window, bounds, px(style.size * zoom), rgb(style.color));
-                }
+            Shape::Rect {
+                from,
+                to,
+                rect_style,
+                style,
+            } => {
+                let mut scaled = *style;
+                scaled.size *= zoom;
+                paint_gpui_rect_styled(window, origin, z(*from), z(*to), *rect_style, scaled);
             }
             Shape::Arrow {
                 from,
@@ -532,37 +538,6 @@ fn paint_gpui_step(
     let _ = line.paint(text_origin, line_height, TextAlign::Left, None, window, cx);
 }
 
-fn stroke_gpui_rect(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    stroke: Pixels,
-    color: gpui_kit::Rgba,
-) {
-    let mut builder = PathBuilder::stroke(stroke);
-    builder.move_to(bounds.origin);
-    builder.line_to(point(bounds.origin.x + bounds.size.width, bounds.origin.y));
-    builder.line_to(point(
-        bounds.origin.x + bounds.size.width,
-        bounds.origin.y + bounds.size.height,
-    ));
-    builder.line_to(point(bounds.origin.x, bounds.origin.y + bounds.size.height));
-    builder.close();
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
-}
-
 pub(super) fn gpui_pt(origin: Point<Pixels>, p: [f32; 2]) -> Point<Pixels> {
     point(origin.x + px(p[0]), origin.y + px(p[1]))
-}
-
-fn gpui_aabb(origin: Point<Pixels>, from: [f32; 2], to: [f32; 2]) -> Option<Bounds<Pixels>> {
-    let (x, y, w, h) = aabb(from, to);
-    if w < 0.5 || h < 0.5 {
-        return None;
-    }
-    Some(Bounds::new(
-        point(origin.x + px(x), origin.y + px(y)),
-        size(px(w), px(h)),
-    ))
 }

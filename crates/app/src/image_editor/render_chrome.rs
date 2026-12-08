@@ -538,6 +538,17 @@ impl ImageEditorView {
                         &self.color_picker,
                         &self.size_sliders[active.style_index()],
                         Some(capture_toolbar::ArrowStyleControls {
+                            current_rect_style: self.annotations.rect_style(),
+                            on_select_rect_style: {
+                                let rect_view = arrow_view.clone();
+                                Box::new(move |style, _, _, cx| {
+                                    rect_view.update(cx, |this, cx| {
+                                        this.annotations.set_rect_style(style);
+                                        this.persist_defaults(cx);
+                                        cx.notify();
+                                    });
+                                })
+                            },
                             current: arrow_style,
                             on_select: {
                                 let style_view = arrow_view.clone();
