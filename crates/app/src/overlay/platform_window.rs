@@ -407,78 +407,30 @@ pub(super) mod macos_window {
         }
     }
 
-    /// 触发单次同步 `displayLayer:`（GPUI 内部以 `presentsWithTransaction = true`
-    /// 同步完成首帧绘制并提交到当前 CoreAnimation 事务），随即在同一事务中把窗口
-    /// 恢复为可见，既避免首帧黑屏，又省去原先等待第二帧重绘与 VSync 的额外耗时。
-    /// 多屏场景仅对鼠标所在屏执行 `activate_app_single_window` 与 `makeKeyAndOrderFront`，
-    /// 副屏只 `orderFront`，避免双窗重复激活与互相抢焦点。
-    pub fn present_and_reveal(
-        window: &Window,
-        make_key: bool,
-        asked: std::time::Instant,
-        cx: &mut App,
-    ) {
-        let Some((native_view, native_window)) = native_view_and_window(window) else {
+    /// 把窗口置前并恢复可见。多屏场景仅对鼠标所在屏执行
+    /// `activate_app_single_window` 与 `makeKeyAndOrderFront`，副屏只 `orderFront`，
+    /// 避免双窗重复激活与互相抢焦点。
+    pub fn reveal(window: &mut Window, make_key: bool) {
+        let Some(native_window) = native_window(window) else {
             return;
         };
-        let (retained_view, retained_window) = unsafe {
-            (
-                Retained::retain(native_view).expect("live overlay view"),
-                Retained::retain(native_window).expect("live overlay window"),
-            )
-        };
-        cx.foreground_executor()
-            .spawn(async move {
-                let view_ptr = Retained::as_ptr(&retained_view).cast_mut();
-                let window_ptr = Retained::as_ptr(&retained_window).cast_mut();
-                unsafe {
-                    let delegate: *mut AnyObject = msg_send![window_ptr, delegate];
-                    let attached_window: *mut AnyObject = msg_send![view_ptr, window];
-                    if delegate.is_null() || attached_window != window_ptr {
-                        return;
-                    }
-                    if let Some(ca_transaction) = AnyClass::get(c"CATransaction") {
-                        let _: () = msg_send![ca_transaction, begin];
-                        let _: () = msg_send![ca_transaction, setDisableActions: Bool::YES];
-                        let _: () = msg_send![
-                            view_ptr,
-                            displayLayer: std::ptr::null_mut::<AnyObject>()
-                        ];
-                        let _: () = msg_send![ca_transaction, commit];
-                        let _: () = msg_send![ca_transaction, flush];
-                    } else {
-                        let _: () = msg_send![
-                            view_ptr,
-                            displayLayer: std::ptr::null_mut::<AnyObject>()
-                        ];
-                    }
-                    let presented = asked.elapsed();
-                    let showing = std::time::Instant::now();
-                    let _: () =
-                        msg_send![window_ptr, setLevel: super::super::OVERLAY_WINDOW_LEVEL];
-                    let _: () = msg_send![window_ptr, setAlphaValue: 1.0f64];
-                    let _: () = msg_send![window_ptr, setIgnoresMouseEvents: Bool::NO];
-                    if make_key {
-                        activate_app_single_window();
-                        let _: () = msg_send![
-                            window_ptr,
-                            makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
-                        ];
-                    } else {
-                        let _: () = msg_send![
-                            window_ptr,
-                            orderFront: std::ptr::null_mut::<AnyObject>()
-                        ];
-                    }
-                    log::info!(
-                        target: "timing",
-                        "overlay reveal: presented {:.1} ms after activate, reveal {:.1} ms (make_key={make_key})",
-                        presented.as_secs_f64() * 1e3,
-                        showing.elapsed().as_secs_f64() * 1e3
-                    );
-                }
-            })
-            .detach();
+        unsafe {
+            let _: () = msg_send![native_window, setLevel: super::super::OVERLAY_WINDOW_LEVEL];
+            let _: () = msg_send![native_window, setAlphaValue: 1.0f64];
+            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::NO];
+            if make_key {
+                activate_app_single_window();
+                let _: () = msg_send![
+                    native_window,
+                    makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
+                ];
+            } else {
+                let _: () = msg_send![
+                    native_window,
+                    orderFront: std::ptr::null_mut::<AnyObject>()
+                ];
+            }
+        }
     }
 
     /// 1. 替换 `GPUIPanel` 的 `constrainFrameRect:toScreen:`：GPUI 把浮层建成 titled

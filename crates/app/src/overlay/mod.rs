@@ -536,8 +536,19 @@ impl OverlayView {
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
         {
+            // 预建时窗口是零 alpha、还没有画过冻结帧；必须等首帧完成呈现并回到
+            // RunLoop 后再恢复 alpha，否则同一 tick 里直接设 alpha=1 会闪一帧。
             let asked = Instant::now();
-            macos_window::present_and_reveal(window, make_key, asked, cx);
+            after_presented_frame(window, cx, move |window, _| {
+                let showing = Instant::now();
+                macos_window::reveal(window, make_key);
+                log::info!(
+                    target: "timing",
+                    "overlay reveal: presented {:.1} ms after activate, reveal {:.1} ms (make_key={make_key})",
+                    asked.elapsed().as_secs_f64() * 1e3,
+                    showing.elapsed().as_secs_f64() * 1e3
+                );
+            });
         }
         #[cfg(not(target_os = "macos"))]
         {
