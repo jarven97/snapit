@@ -10,6 +10,7 @@ use tiny_skia::{
 
 use super::arrow::*;
 use super::line::stroke_line;
+use super::loupe::{apply_loupe_hdr, apply_loupe_rgba, stroke_loupe_chrome};
 use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
@@ -71,6 +72,21 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
             );
             continue;
         }
+        if let Shape::Loupe {
+            source,
+            lens,
+            style,
+        } = shape
+        {
+            if has_vector
+                && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
+            {
+                composite_pixmap_over_rgba(image, layer, bounds);
+                layer.fill(tiny_skia::Color::TRANSPARENT);
+                has_vector = false;
+            }
+            apply_loupe_rgba(image, *source, *lens, style.size, scale);
+        }
         let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {
             continue;
         };
@@ -113,6 +129,7 @@ pub(crate) fn bake_strip(
                 | Shape::Arrow { style, .. }
                 | Shape::Line { style, .. }
                 | Shape::Pen { style, .. } => style.size * scale * 4.0 + 32.0,
+                Shape::Loupe { style, .. } => style.size * scale * 2.0 + 16.0,
                 Shape::Mosaic { .. } | Shape::Spotlight { .. } => 0.0,
             };
             size.ceil().max(64.0) as u32
@@ -253,6 +270,20 @@ pub fn bake_hdr(
                 scale,
             );
             continue;
+        }
+        if let Shape::Loupe {
+            source,
+            lens,
+            style,
+        } = shape
+        {
+            if has_vector
+                && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
+            {
+                flush_vector(layer, bounds, &mut raw);
+                has_vector = false;
+            }
+            apply_loupe_hdr(&mut raw, width, height, *source, *lens, style.size, scale);
         }
         let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {
             continue;
@@ -403,6 +434,11 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             style.color,
         ),
         Shape::Spotlight { from, to, .. } => stroke_spotlight_border(layer, *from, *to, scale),
+        Shape::Loupe {
+            source,
+            lens,
+            style,
+        } => stroke_loupe_chrome(layer, *source, *lens, style.size, scale, *style),
         Shape::Mosaic { .. } => unreachable!(),
     }
 }

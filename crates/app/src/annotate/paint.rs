@@ -8,6 +8,7 @@ use gpui_kit::{
 use snapit_store::PenStyle;
 
 use super::line::paint_gpui_line;
+use super::loupe::paint_gpui_loupe;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
@@ -293,6 +294,13 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 );
             }
             Shape::Spotlight { .. } => {}
+            Shape::Loupe {
+                source: src_pt,
+                lens,
+                style,
+            } => {
+                paint_gpui_loupe(window, origin, *src_pt, *lens, style.size, zoom, source, *style);
+            }
         }
     }
     // The picked annotation gets a live-only outline; `bake` never sees it.

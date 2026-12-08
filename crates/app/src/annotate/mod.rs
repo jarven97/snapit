@@ -19,6 +19,7 @@ mod geom;
 mod handles;
 mod ime;
 mod line;
+mod loupe;
 mod mosaic;
 mod mosaic_blur;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
@@ -247,6 +248,7 @@ impl Layer {
                         | Shape::Pen { .. }
                         | Shape::Mosaic { .. }
                         | Shape::Spotlight { .. }
+                        | Shape::Loupe { .. }
                 )
             )
     }
@@ -433,6 +435,13 @@ impl Layer {
                     style,
                 });
             }
+            Tool::Loupe => {
+                self.draft = Some(Shape::Loupe {
+                    source: p,
+                    lens: p,
+                    style,
+                });
+            }
         }
     }
 
@@ -499,6 +508,13 @@ impl Layer {
                 } else if points.last().is_none_or(|last| length(*last, raw) >= 1.0) {
                     points.push(raw);
                 }
+            }
+            Some(Shape::Loupe { source, lens, .. }) => {
+                *lens = if constrain {
+                    constrain_angle_45(*source, [x, y])
+                } else {
+                    [x, y]
+                };
             }
             _ => {}
         }
@@ -711,7 +727,7 @@ impl Layer {
 
     pub(crate) fn needs_source(&self) -> bool {
         self.visible()
-            .any(|shape| matches!(shape, Shape::Mosaic { .. }))
+            .any(|shape| matches!(shape, Shape::Mosaic { .. } | Shape::Loupe { .. }))
     }
 }
 

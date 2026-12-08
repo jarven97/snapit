@@ -27,6 +27,7 @@ pub enum Tool {
     Text,
     Step,
     Spotlight,
+    Loupe,
 }
 
 impl Tool {
@@ -40,6 +41,7 @@ impl Tool {
             Self::Text => AnnotationTool::Text,
             Self::Step => AnnotationTool::Step,
             Self::Spotlight => AnnotationTool::Spotlight,
+            Self::Loupe => AnnotationTool::Loupe,
         }
     }
 
@@ -53,6 +55,7 @@ impl Tool {
             AnnotationTool::Text => Self::Text,
             AnnotationTool::Step => Self::Step,
             AnnotationTool::Spotlight => Self::Spotlight,
+            AnnotationTool::Loupe => Self::Loupe,
         }
     }
 
@@ -75,6 +78,7 @@ impl Tool {
             Self::Text => 5,
             Self::Step => 6,
             Self::Spotlight => 7,
+            Self::Loupe => 8,
         }
     }
 }
@@ -158,6 +162,11 @@ pub enum Shape {
         to: [f32; 2],
         style: Style,
     },
+    Loupe {
+        source: [f32; 2],
+        lens: [f32; 2],
+        style: Style,
+    },
 }
 
 impl Shape {
@@ -204,7 +213,7 @@ impl Shape {
             }
             Self::Pen { points, .. } => !points.is_empty(),
             Self::Text { text, .. } => !text.is_empty(),
-            Self::Step { .. } => true,
+            Self::Step { .. } | Self::Loupe { .. } => true,
         }
     }
 
@@ -218,6 +227,7 @@ impl Shape {
             Self::Text { .. } => Tool::Text,
             Self::Step { .. } => Tool::Step,
             Self::Spotlight { .. } => Tool::Spotlight,
+            Self::Loupe { .. } => Tool::Loupe,
         }
     }
 
@@ -230,7 +240,8 @@ impl Shape {
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
             | Self::Step { style, .. }
-            | Self::Spotlight { style, .. } => *style,
+            | Self::Spotlight { style, .. }
+            | Self::Loupe { style, .. } => *style,
         }
     }
 
@@ -243,7 +254,8 @@ impl Shape {
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
             | Self::Step { style, .. }
-            | Self::Spotlight { style, .. } => style,
+            | Self::Spotlight { style, .. }
+            | Self::Loupe { style, .. } => style,
         }
     }
 
@@ -311,6 +323,15 @@ impl Shape {
                 }
                 (min_x, min_y, max_x - min_x, max_y - min_y)
             }
+            Self::Loupe { source, lens, style } => {
+                let r = style.size;
+                let sr = r / super::loupe::LOUPE_ZOOM;
+                let min_x = (lens[0] - r).min(source[0] - sr);
+                let min_y = (lens[1] - r).min(source[1] - sr);
+                let max_x = (lens[0] + r).max(source[0] + sr);
+                let max_y = (lens[1] + r).max(source[1] + sr);
+                (min_x, min_y, max_x - min_x, max_y - min_y)
+            }
         }
     }
 
@@ -366,6 +387,12 @@ impl Shape {
                     tip[0] += dx;
                     tip[1] += dy;
                 }
+            }
+            Self::Loupe { source, lens, .. } => {
+                source[0] += dx;
+                source[1] += dy;
+                lens[0] += dx;
+                lens[1] += dy;
             }
         }
     }
@@ -489,6 +516,10 @@ impl Shape {
                     max_y = max_y.max(tip[1]);
                 }
                 (min_x - 4.0, min_y - 4.0, max_x - min_x + 8.0, max_y - min_y + 8.0)
+            }
+            Self::Loupe { .. } => {
+                let (x, y, w, h) = self.extents();
+                (x - 6.0, y - 6.0, w + 12.0, h + 12.0)
             }
         }
     }
@@ -614,6 +645,11 @@ impl Shape {
             Self::Text { .. } | Self::Step { .. } | Self::Spotlight { .. } => {
                 let (bx, by, w, h) = self.bounds();
                 (bx..=bx + w).contains(&x) && (by..=by + h).contains(&y)
+            }
+            Self::Loupe { source, lens, style } => {
+                length(*lens, [x, y]) <= style.size + HIT_SLACK
+                    || length(*source, [x, y]) <= style.size / super::loupe::LOUPE_ZOOM + HIT_SLACK
+                    || point_to_segment(x, y, *source, *lens) <= HIT_SLACK
             }
         }
     }

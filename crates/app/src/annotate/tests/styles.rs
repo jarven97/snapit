@@ -138,3 +138,25 @@ fn spotlight_dims_exterior_and_preserves_highlighted_region() {
     assert_eq!(img.get_pixel(40, 40).0[0], 200);
     assert!(img.get_pixel(5, 5).0[0] < 100);
 }
+
+#[test]
+fn loupe_magnifies_source_region_onto_lens_with_leader() {
+    let mut img = solid(160, 100, [20, 20, 20, 255]);
+    // Paint a bright green patch at source (30, 50).
+    for y in 42..58 {
+        for x in 22..38 {
+            img.put_pixel(x, y, Rgba([0, 220, 40, 255]));
+        }
+    }
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Loupe);
+    layer.set_size(32.0);
+    layer.pointer_down(30.0, 50.0);
+    layer.pointer_move(115.0, 50.0);
+    layer.pointer_up();
+    bake(&mut img, layer.committed(), 1.0);
+
+    // The center of the lens at (115, 50) must now show the magnified green pixel.
+    let center = img.get_pixel(115, 50).0;
+    assert!(center[1] > 180, "expected magnified green at lens center, got {center:?}");
+}

@@ -77,7 +77,7 @@ fn failed_update_keeps_the_previous_config_in_memory_and_on_disk() {
 #[test]
 fn annotation_defaults_cover_every_tool() {
     let config = AnnotationConfig::default();
-    assert_eq!(AnnotationTool::ALL.len(), 8);
+    assert_eq!(AnnotationTool::ALL.len(), 9);
     for tool in AnnotationTool::ALL {
         assert_eq!(config.get(tool), tool.default_style());
     }

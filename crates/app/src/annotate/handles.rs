@@ -194,6 +194,10 @@ impl Shape {
             Self::Step { tail: Some(tip), .. } => {
                 handles.push(Handle::End, *tip);
             }
+            Self::Loupe { source, lens, .. } => {
+                handles.push(Handle::Start, *source);
+                handles.push(Handle::End, *lens);
+            }
             _ => {}
         }
         handles
@@ -258,6 +262,11 @@ impl Shape {
             Self::Step { tail: Some(tip), .. } if handle == Handle::End => {
                 *tip = [x, y];
             }
+            Self::Loupe { source, lens, .. } => match handle {
+                Handle::Start => *source = [x, y],
+                Handle::End => *lens = [x, y],
+                _ => {}
+            },
             _ => {}
         }
     }
