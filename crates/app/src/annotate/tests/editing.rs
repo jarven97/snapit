@@ -705,3 +705,32 @@ fn shift_constrains_rects_to_squares_and_lines_to_45_degree_angles() {
     assert!((dx - dy).abs() < 1e-2, "expected 45-deg snap, got dx={dx} dy={dy}");
 }
 
+#[test]
+fn nudge_and_duplicate_selected_shapes_clamp_and_undo() {
+    let mut layer = Layer::default();
+    rect(&mut layer, (10.0, 10.0), (50.0, 50.0));
+    assert!(layer.nudge_selected(1.0, 0.0, [100.0, 100.0]));
+    assert!(layer.nudge_selected(10.0, 5.0, [100.0, 100.0]));
+    assert_eq!(layer.committed()[0].extents(), (21.0, 15.0, 40.0, 40.0));
+
+    // Repeated nudges coalesce into one undo step.
+    layer.undo();
+    assert_eq!(layer.committed()[0].extents(), (10.0, 10.0, 40.0, 40.0));
+
+    // Duplicate creates an offset copy and selects it.
+    assert!(layer.select_at(10.0, 20.0));
+    assert!(layer.duplicate_selected([100.0, 100.0]));
+    assert_eq!(layer.committed().len(), 2);
+    assert_eq!(layer.selected(), Some(1));
+    assert_eq!(layer.committed()[1].extents(), (24.0, 24.0, 40.0, 40.0));
+
+    // Duplicating a Step advances the number.
+    layer.set_tool(Tool::Step);
+    layer.pointer_down(30.0, 30.0);
+    assert!(layer.duplicate_selected([100.0, 100.0]));
+    let Shape::Step { number, .. } = &layer.committed()[3] else {
+        panic!("expected Step");
+    };
+    assert_eq!(*number, 2);
+}
+

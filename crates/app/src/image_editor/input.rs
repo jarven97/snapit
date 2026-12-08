@@ -365,6 +365,42 @@ impl ImageEditorView {
                 cx.stop_propagation();
                 return;
             }
+            if (stroke.modifiers.control || stroke.modifiers.platform)
+                && !stroke.modifiers.alt
+                && !stroke.modifiers.shift
+                && stroke.key.as_str() == "d"
+                && !self.annotations.is_drawing_multi_arrow()
+            {
+                let (w, h) = self.logical_size();
+                if self.annotations.duplicate_selected([w, h]) {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if !stroke.modifiers.control
+                && !stroke.modifiers.platform
+                && !stroke.modifiers.function
+                && !stroke.modifiers.alt
+                && !self.annotations.is_drawing_multi_arrow()
+            {
+                let step = if stroke.modifiers.shift { 10.0 } else { 1.0 };
+                let delta = match stroke.key.as_str() {
+                    "left" => Some((-step, 0.0)),
+                    "right" => Some((step, 0.0)),
+                    "up" => Some((0.0, -step)),
+                    "down" => Some((0.0, step)),
+                    _ => None,
+                };
+                if let Some((dx, dy)) = delta {
+                    let (w, h) = self.logical_size();
+                    if self.annotations.nudge_selected(dx, dy, [w, h]) {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+            }
             if plain
                 && matches!(stroke.key.as_str(), "backspace" | "delete")
                 && self.annotations.delete_selected()

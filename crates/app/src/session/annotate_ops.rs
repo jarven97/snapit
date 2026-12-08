@@ -211,6 +211,41 @@ impl CaptureSession {
         }
     }
 
+    pub fn nudge_selected_annotation(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(bounds) = self
+            .committed_selection()
+            .map(|selection| selection.bounds())
+        else {
+            return false;
+        };
+        let viewport = [bounds.size.width.as_f32(), bounds.size.height.as_f32()];
+        if self.annotations.nudge_selected(dx, dy, viewport) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn duplicate_selected_annotation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self
+            .committed_selection()
+            .map(|selection| selection.bounds())
+        else {
+            return false;
+        };
+        let viewport = [bounds.size.width.as_f32(), bounds.size.height.as_f32()];
+        if self.annotations.duplicate_selected(viewport) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Press inside a committed region with a drawing tool: start a new shape.
     /// Picking an existing annotation happens first (see `pick_annotation_at`),
     /// so this only ever sees empty canvas.

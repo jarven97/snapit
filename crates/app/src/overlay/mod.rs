@@ -36,6 +36,7 @@ use snapit_store::{
     AnnotationTool, ToolbarItem, WatermarkPreset, WatermarkTarget,
 };
 
+mod ime;
 mod input;
 mod paint;
 mod platform_window;
