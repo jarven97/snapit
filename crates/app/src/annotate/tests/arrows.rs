@@ -320,3 +320,76 @@ fn arrow_render_plan_covers_all_styles_and_rejects_degenerate_spans() {
     }
 }
 
+
+#[test]
+fn line_supports_midpoint_bend_multi_bend_and_path_switching() {
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Line);
+    // Drag straight line
+    layer.pointer_down(10.0, 20.0);
+    layer.pointer_move(110.0, 20.0);
+    layer.pointer_up();
+    assert_eq!(layer.committed().len(), 1);
+    assert!(!layer.is_drawing_multi_arrow());
+
+    // Straight line exposes Start, Midpoint, End handles
+    let handles: Vec<Handle> = layer
+        .selected_handles()
+        .iter()
+        .map(|(handle, _)| *handle)
+        .collect();
+    assert_eq!(handles, vec![Handle::Start, Handle::Midpoint, Handle::End]);
+
+    // Drag midpoint to bend the line
+    assert_eq!(layer.begin_edit(60.0, 20.0), EditStart::Handle);
+    assert!(layer.drag_edit(60.0, 70.0, [200.0, 200.0]));
+    layer.end_edit();
+    let Shape::Line { bends, arrow_path, .. } = &layer.committed()[0] else {
+        panic!("expected Line");
+    };
+    assert_eq!(bends.as_slice(), &[[60.0, 70.0]]);
+    assert_eq!(*arrow_path, ArrowPath::Curve);
+
+    // Toggle Curve <-> Polyline on the selected line
+    layer.set_arrow_path(ArrowPath::Polyline);
+    assert_eq!(layer.arrow_path(), ArrowPath::Polyline);
+    let Shape::Line { arrow_path, .. } = &layer.committed()[0] else {
+        panic!("expected Line");
+    };
+    assert_eq!(*arrow_path, ArrowPath::Polyline);
+
+    // Double-click bend handle removes the bend
+    assert!(layer.remove_bend_at(60.0, 70.0));
+    let Shape::Line { bends, .. } = &layer.committed()[0] else {
+        panic!("expected Line");
+    };
+    assert!(bends.is_empty());
+
+    // Click enters multi-bend mode for Line, Backspace pops bend, double-click finishes
+    layer.deselect();
+    layer.pointer_down(20.0, 30.0);
+    layer.pointer_up();
+    assert!(layer.is_drawing_multi_arrow());
+    assert!(layer.pointer_hover(80.0, 30.0));
+    assert!(layer.click_multi_arrow(80.0, 30.0, false));
+    assert!(layer.click_multi_arrow(80.0, 90.0, false));
+    layer.backspace();
+    assert!(layer.is_drawing_multi_arrow());
+    assert!(layer.click_multi_arrow(140.0, 90.0, false));
+    assert!(layer.click_multi_arrow(140.0, 90.0, true));
+    assert!(!layer.is_drawing_multi_arrow());
+    assert_eq!(layer.committed().len(), 2);
+    let Shape::Line { bends, .. } = &layer.committed()[1] else {
+        panic!("expected Line");
+    };
+    assert_eq!(bends.as_slice(), &[[80.0, 30.0]]);
+
+    // Baking a curved/polyline Line renders pixels on the canvas
+    let mut canvas = RgbaImage::from_pixel(180, 120, image::Rgba([0, 0, 0, 255]));
+    bake(&mut canvas, layer.committed(), 1.0);
+    let painted = canvas
+        .pixels()
+        .filter(|px| px.0[0] > 0 || px.0[1] > 0 || px.0[2] > 0)
+        .count();
+    assert!(painted > 50, "expected baked lines to paint pixels");
+}

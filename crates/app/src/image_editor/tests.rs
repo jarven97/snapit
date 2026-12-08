@@ -219,6 +219,8 @@ fn crop_and_shift_preserves_full_uncropped_image_and_unannotated_hdr() {
     let annotated = vec![Shape::Line {
         from: [2.0, 2.0],
         to: [8.0, 8.0],
+        bends: Vec::new(),
+        arrow_path: crate::annotate::ArrowPath::Curve,
         style: Style::default(),
     }];
     let with_shapes = crop_and_shift_shapes(&src, Some(&hdr), &annotated, 2.0, crop).unwrap();

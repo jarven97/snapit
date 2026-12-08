@@ -80,34 +80,50 @@ impl Layer {
 
     pub fn arrow_path(&self) -> ArrowPath {
         match self.selected.and_then(|ix| self.shapes.get(ix)) {
-            Some(Shape::Arrow { arrow_path, .. }) => *arrow_path,
+            Some(Shape::Arrow { arrow_path, .. } | Shape::Line { arrow_path, .. }) => *arrow_path,
             _ => self.defaults.arrow_path,
         }
     }
 
     pub fn set_arrow_path(&mut self, arrow_path: ArrowPath) {
         if let Some(ix) = self.selected {
-            if let Some(Shape::Arrow {
-                arrow_path: current,
-                ..
-            }) = self.shapes.get(ix)
+            if let Some(
+                Shape::Arrow {
+                    arrow_path: current,
+                    ..
+                }
+                | Shape::Line {
+                    arrow_path: current,
+                    ..
+                },
+            ) = self.shapes.get(ix)
             {
                 if *current == arrow_path {
                     return;
                 }
                 self.push_style_undo();
-                if let Some(Shape::Arrow {
-                    arrow_path: slot, ..
-                }) = self.selected_mut()
+                if let Some(
+                    Shape::Arrow {
+                        arrow_path: slot, ..
+                    }
+                    | Shape::Line {
+                        arrow_path: slot, ..
+                    },
+                ) = self.selected_mut()
                 {
                     *slot = arrow_path;
                 }
             }
         } else {
             self.defaults.arrow_path = arrow_path;
-            if let Some(Shape::Arrow {
-                arrow_path: slot, ..
-            }) = self.draft.as_mut()
+            if let Some(
+                Shape::Arrow {
+                    arrow_path: slot, ..
+                }
+                | Shape::Line {
+                    arrow_path: slot, ..
+                },
+            ) = self.draft.as_mut()
             {
                 *slot = arrow_path;
             }
@@ -123,7 +139,7 @@ impl Layer {
             return false;
         };
         self.snapshot();
-        if let Some(Shape::Arrow { bends, .. }) = Arc::make_mut(&mut self.shapes).get_mut(ix)
+        if let Some(Shape::Arrow { bends, .. } | Shape::Line { bends, .. }) = Arc::make_mut(&mut self.shapes).get_mut(ix)
             && bend_ix < bends.len()
         {
             bends.remove(bend_ix);
@@ -379,7 +395,7 @@ impl Layer {
     pub fn backspace(&mut self) {
         if self.multi_arrow {
             let empty = match self.draft.as_mut() {
-                Some(Shape::Arrow { bends, .. }) => bends.pop().is_none(),
+                Some(Shape::Arrow { bends, .. } | Shape::Line { bends, .. }) => bends.pop().is_none(),
                 _ => true,
             };
             if empty {

@@ -245,7 +245,7 @@ impl Layer {
         }
         let p = [x, y];
         if double_click {
-            if let Some(Shape::Arrow { from, to, bends, .. }) = self.draft.as_mut() {
+            if let Some(Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. }) = self.draft.as_mut() {
                 // The first click of a double-click already placed a bend at `p`.
                 if bends.last().is_some_and(|last| length(*last, p) <= 8.0) {
                     bends.pop();
@@ -263,7 +263,7 @@ impl Layer {
             self.commit();
             return true;
         }
-        if let Some(Shape::Arrow { from, to, bends, .. }) = self.draft.as_mut() {
+        if let Some(Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. }) = self.draft.as_mut() {
             let last_anchor = bends.last().copied().unwrap_or(*from);
             if length(last_anchor, p) >= MIN_SPAN && bends.len() < MAX_HANDLES.saturating_sub(2) {
                 bends.push(p);
@@ -278,7 +278,7 @@ impl Layer {
         if !self.multi_arrow {
             return false;
         }
-        if let Some(Shape::Arrow { to, .. }) = self.draft.as_mut() {
+        if let Some(Shape::Arrow { to, .. } | Shape::Line { to, .. }) = self.draft.as_mut() {
             *to = [x, y];
             return true;
         }
@@ -317,9 +317,12 @@ impl Layer {
                 })
             }
             Tool::Line => {
+                self.arrow_press = Some(p);
                 self.draft = Some(Shape::Line {
                     from: p,
                     to: p,
+                    bends: Vec::new(),
+                    arrow_path: self.defaults.arrow_path,
                     style,
                 })
             }
@@ -390,7 +393,7 @@ impl Layer {
             return;
         }
         if self.arrow_press.take().is_some()
-            && matches!(self.draft, Some(Shape::Arrow { .. }))
+            && matches!(self.draft, Some(Shape::Arrow { .. } | Shape::Line { .. }))
         {
             if self.arrow_dragged {
                 self.arrow_dragged = false;
