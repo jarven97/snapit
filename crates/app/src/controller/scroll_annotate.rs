@@ -533,6 +533,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_pen_style(
+        &mut self,
+        pen_style: crate::annotate::PenStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_pen_style(pen_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_path(
         &mut self,
         arrow_path: crate::annotate::ArrowPath,

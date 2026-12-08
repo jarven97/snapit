@@ -76,6 +76,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_pen_style(
+        &mut self,
+        pen_style: annotate::PenStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_pen_style(pen_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,

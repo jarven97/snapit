@@ -43,14 +43,17 @@ pub(super) fn rebuild_shifted(slot: &mut Shape, original: &Shape, dx: f32, dy: f
     if let (
         Shape::Pen {
             points: dst,
+            pen_style: dst_pen_style,
             style: dst_style,
         },
         Shape::Pen {
             points: src,
+            pen_style: src_pen_style,
             style: src_style,
         },
     ) = (&mut *slot, original)
     {
+        *dst_pen_style = *src_pen_style;
         *dst_style = *src_style;
         dst.clear();
         dst.extend(src.iter().map(|p| [p[0] + dx, p[1] + dy]));

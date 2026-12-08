@@ -1,6 +1,6 @@
 //! Annotation tools, styles, handles, shape geometry, and hit-testing.
 
-use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, RectStyle};
+use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, PenStyle, RectStyle};
 
 use super::arrow::*;
 pub(super) use super::geom::{
@@ -197,6 +197,7 @@ pub enum Shape {
     },
     Pen {
         points: Vec<[f32; 2]>,
+        pen_style: PenStyle,
         style: Style,
     },
     Mosaic {
@@ -579,7 +580,11 @@ impl Shape {
                 let pad = arrow_head(style.size) * 0.56 + style.size / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
-            Self::Pen { points, style } => {
+            Self::Pen {
+                points,
+                pen_style,
+                style,
+            } => {
                 let (mut x0, mut y0, mut x1, mut y1) = match points.first() {
                     Some(p) => (p[0], p[1], p[0], p[1]),
                     None => return (0.0, 0.0, 0.0, 0.0),
@@ -590,7 +595,7 @@ impl Shape {
                     x1 = x1.max(p[0]);
                     y1 = y1.max(p[1]);
                 }
-                let pad = style.size / 2.0 + 4.0;
+                let pad = pen_stroke_width(*pen_style, style.size) / 2.0 + 4.0;
                 (x0 - pad, y0 - pad, x1 - x0 + pad * 2.0, y1 - y0 + pad * 2.0)
             }
             Self::Text { at, text, style } => {
@@ -712,8 +717,12 @@ impl Shape {
                 arrow_path,
                 style,
             } => line_hits(*from, *to, bends, *line_style, *arrow_path, style.size, x, y),
-            Self::Pen { points, style } => {
-                let slack = style.size / 2.0 + HIT_SLACK;
+            Self::Pen {
+                points,
+                pen_style,
+                style,
+            } => {
+                let slack = pen_stroke_width(*pen_style, style.size) / 2.0 + HIT_SLACK;
                 points
                     .windows(2)
                     .any(|pair| point_to_segment(x, y, pair[0], pair[1]) <= slack)
@@ -724,6 +733,13 @@ impl Shape {
                 (bx..=bx + w).contains(&x) && (by..=by + h).contains(&y)
             }
         }
+    }
+}
+
+pub(super) fn pen_stroke_width(pen_style: PenStyle, size: f32) -> f32 {
+    match pen_style {
+        PenStyle::Normal => size,
+        PenStyle::Highlighter | PenStyle::StraightHighlighter => (size * 3.0).max(12.0),
     }
 }
 

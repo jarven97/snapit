@@ -5,9 +5,12 @@ use gpui_kit::{
     UnderlineStyle, Window, fill, font, point, px, rgb, size,
 };
 
+use snapit_store::PenStyle;
+
 use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
+use super::shape::pen_stroke_width;
 use super::mosaic::*;
 use super::{HANDLE_SIZE, Layer, Shape, Style, aabb, utf16_range_to_byte};
 
@@ -167,14 +170,24 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     );
                 }
             }
-            Shape::Pen { points, style } => paint_gpui_pen(
-                window,
-                origin,
+            Shape::Pen {
                 points,
-                zoom,
-                px(style.size * zoom),
-                rgb(style.color),
-            ),
+                pen_style,
+                style,
+            } => {
+                let mut color = rgb(style.color);
+                if *pen_style != PenStyle::Normal {
+                    color.a = 0.38;
+                }
+                paint_gpui_pen(
+                    window,
+                    origin,
+                    points,
+                    zoom,
+                    px(pen_stroke_width(*pen_style, style.size) * zoom),
+                    color,
+                );
+            }
             Shape::Mosaic { from, to, style } => {
                 if let Some(source) = source {
                     let (x, y, w, h) = aabb(*from, *to);
@@ -540,4 +553,45 @@ fn paint_gpui_step(
 
 pub(super) fn gpui_pt(origin: Point<Pixels>, p: [f32; 2]) -> Point<Pixels> {
     point(origin.x + px(p[0]), origin.y + px(p[1]))
+}
+
+/// Paints a compact vector icon of `pen_style` inside `bounds` for toolbars.
+pub(crate) fn paint_pen_style_preview(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    pen_style: PenStyle,
+    color: gpui_kit::Rgba,
+) {
+    let w = bounds.size.width.as_f32();
+    let h = bounds.size.height.as_f32();
+    let pad_x = (w * 0.14).max(2.0);
+    let mut draw_color = color;
+    let (stroke, pts): (f32, Vec<[f32; 2]>) = match pen_style {
+        PenStyle::Normal => (
+            1.6,
+            vec![
+                [pad_x, h * 0.72],
+                [w * 0.38, h * 0.28],
+                [w * 0.64, h * 0.72],
+                [w - pad_x, h * 0.28],
+            ],
+        ),
+        PenStyle::Highlighter => {
+            draw_color.a *= 0.45;
+            (
+                4.6,
+                vec![
+                    [pad_x, h * 0.68],
+                    [w * 0.38, h * 0.34],
+                    [w * 0.64, h * 0.68],
+                    [w - pad_x, h * 0.34],
+                ],
+            )
+        }
+        PenStyle::StraightHighlighter => {
+            draw_color.a *= 0.45;
+            (4.8, vec![[pad_x, h * 0.5], [w - pad_x, h * 0.5]])
+        }
+    };
+    paint_gpui_pen(window, bounds.origin, &pts, 1.0, px(stroke), draw_color);
 }

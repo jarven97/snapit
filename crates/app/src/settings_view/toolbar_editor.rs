@@ -513,6 +513,12 @@ impl SettingsView {
                                                         config.annotations.line_style = style;
                                                     });
                                                 }),
+                                                current_pen_style: annotations.pen_style,
+                                                on_select_pen_style: Box::new(move |style, _, _, cx| {
+                                                    AppSettings::update(cx, |config| {
+                                                        config.annotations.pen_style = style;
+                                                    });
+                                                }),
                                                 current_path: annotations.arrow_path,
                                                 on_select_path: Box::new(move |path, _, _, cx| {
                                                     AppSettings::update(cx, |config| {
