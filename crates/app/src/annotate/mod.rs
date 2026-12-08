@@ -13,6 +13,7 @@ mod arrow;
 #[cfg(test)]
 use arrow::*;
 mod edit;
+mod geom;
 mod line;
 mod mosaic;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
@@ -30,7 +31,8 @@ pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
 use edit::utf16_range_to_byte;
-use shape::{MAX_HANDLES, aabb, length, scaled_aabb};
+use geom::{aabb, constrain_angle_45, constrain_square, length, scaled_aabb};
+use shape::MAX_HANDLES;
 pub use shape::{EditStart, Handle, Shape, Style, Tool};
 pub(crate) use raster::{bake_strip, shift_shapes};
 
@@ -247,18 +249,30 @@ impl Layer {
 
     /// Handles a click while in multi-bend arrow mode (click start -> click
     /// bend(s) -> double-click finish). Returns true when consumed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn click_multi_arrow(&mut self, x: f32, y: f32, double_click: bool) -> bool {
+        self.click_multi_arrow_constrained(x, y, double_click, false)
+    }
+
+    pub fn click_multi_arrow_constrained(
+        &mut self,
+        x: f32,
+        y: f32,
+        double_click: bool,
+        constrain: bool,
+    ) -> bool {
         if !self.multi_arrow {
             return false;
         }
-        let p = [x, y];
+        let raw = [x, y];
         if double_click {
             if let Some(Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. }) = self.draft.as_mut() {
-                // The first click of a double-click already placed a bend at `p`.
-                if bends.last().is_some_and(|last| length(*last, p) <= 8.0) {
+                // The first click of a double-click already placed a bend at `raw`.
+                if bends.last().is_some_and(|last| length(*last, raw) <= 8.0) {
                     bends.pop();
                 }
                 let last_anchor = bends.last().copied().unwrap_or(*from);
+                let p = if constrain { constrain_angle_45(last_anchor, raw) } else { raw };
                 if length(last_anchor, p) >= MIN_SPAN {
                     *to = p;
                 } else if let Some(prev) = bends.pop() {
@@ -273,6 +287,7 @@ impl Layer {
         }
         if let Some(Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. }) = self.draft.as_mut() {
             let last_anchor = bends.last().copied().unwrap_or(*from);
+            let p = if constrain { constrain_angle_45(last_anchor, raw) } else { raw };
             if length(last_anchor, p) >= MIN_SPAN && bends.len() < MAX_HANDLES.saturating_sub(2) {
                 bends.push(p);
             }
@@ -282,12 +297,18 @@ impl Layer {
     }
 
     /// Updates the rubber-band tip while placing a multi-bend arrow.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pointer_hover(&mut self, x: f32, y: f32) -> bool {
+        self.pointer_hover_constrained(x, y, false)
+    }
+
+    pub fn pointer_hover_constrained(&mut self, x: f32, y: f32, constrain: bool) -> bool {
         if !self.multi_arrow {
             return false;
         }
-        if let Some(Shape::Arrow { to, .. } | Shape::Line { to, .. }) = self.draft.as_mut() {
-            *to = [x, y];
+        if let Some(Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. }) = self.draft.as_mut() {
+            let anchor = bends.last().copied().unwrap_or(*from);
+            *to = if constrain { constrain_angle_45(anchor, [x, y]) } else { [x, y] };
             return true;
         }
         false
@@ -372,20 +393,34 @@ impl Layer {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.pointer_move_constrained(x, y, false);
+    }
+
+    pub fn pointer_move_constrained(&mut self, x: f32, y: f32, constrain: bool) {
         if let Some(origin) = self.arrow_press
             && length(origin, [x, y]) >= ARROW_DRAG_THRESHOLD
         {
             self.arrow_dragged = true;
         }
         match self.draft.as_mut() {
+            Some(Shape::Rect { from, to, .. } | Shape::Mosaic { from, to, .. }) => {
+                *to = if constrain {
+                    constrain_square(*from, [x, y])
+                } else {
+                    [x, y]
+                };
+            }
             Some(
-                Shape::Rect { to, .. }
-                | Shape::Arrow { to, .. }
-                | Shape::Line { to, .. }
-                | Shape::Mosaic { to, .. },
+                Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. },
             ) => {
-                *to = [x, y];
+                *to = if constrain {
+                    let anchor = bends.last().copied().unwrap_or(*from);
+                    constrain_angle_45(anchor, [x, y])
+                } else {
+                    [x, y]
+                };
             }
             Some(Shape::Pen { points, .. }) => {
                 let p = [x, y];

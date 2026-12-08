@@ -326,7 +326,18 @@ impl Layer {
     /// local coordinates, so a shape can never be dragged out of the image.
     /// Returns whether the shape actually moved: a pointer clamped against the
     /// edge must not repaint the canvas for nothing.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn drag_edit(&mut self, x: f32, y: f32, viewport: [f32; 2]) -> bool {
+        self.drag_edit_constrained(x, y, viewport, false)
+    }
+
+    pub fn drag_edit_constrained(
+        &mut self,
+        x: f32,
+        y: f32,
+        viewport: [f32; 2],
+        constrain: bool,
+    ) -> bool {
         let Some(shift) = self.shift.as_mut() else {
             return false;
         };
@@ -339,7 +350,7 @@ impl Layer {
                 let x = x.clamp(0.0, viewport[0]);
                 let y = y.clamp(0.0, viewport[1]);
                 let mut shape = shift.original.clone();
-                shape.drag_handle(handle, x, y);
+                shape.drag_handle(handle, x, y, constrain);
                 Arc::make_mut(&mut self.shapes)[index] = shape;
                 shift.moved = true;
                 true

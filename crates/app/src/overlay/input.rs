@@ -20,6 +20,7 @@ impl OverlayView {
                         local[0],
                         local[1],
                         event.click_count >= 2,
+                        event.modifiers.shift,
                         cx,
                     )
                 });
@@ -49,7 +50,12 @@ impl OverlayView {
         if self.session.read(cx).annotations().is_drawing_multi_arrow() {
             self.hover_handle = None;
             self.session.update(cx, |session, cx| {
-                session.click_multi_arrow(event.position, event.click_count >= 2, cx);
+                session.click_multi_arrow(
+                    event.position,
+                    event.click_count >= 2,
+                    event.modifiers.shift,
+                    cx,
+                );
             });
             return;
         }
@@ -228,7 +234,12 @@ impl OverlayView {
             {
                 if event.pressed_button == Some(MouseButton::Left) {
                     controller.update(cx, |controller, cx| {
-                        controller.move_scroll_annotation(local[0], local[1], cx)
+                        controller.move_scroll_annotation(
+                            local[0],
+                            local[1],
+                            event.modifiers.shift,
+                            cx,
+                        )
                     });
                 } else if controller
                     .read(cx)
@@ -236,7 +247,12 @@ impl OverlayView {
                     .is_some_and(Layer::is_drawing_multi_arrow)
                 {
                     controller.update(cx, |controller, cx| {
-                        controller.hover_scroll_annotation(local[0], local[1], cx)
+                        controller.hover_scroll_annotation(
+                            local[0],
+                            local[1],
+                            event.modifiers.shift,
+                            cx,
+                        )
                     });
                 }
             }
@@ -253,7 +269,7 @@ impl OverlayView {
         if event.pressed_button != Some(MouseButton::Left) {
             if self.session.read(cx).annotations().is_drawing_multi_arrow() {
                 self.session.update(cx, |session, cx| {
-                    session.hover_annotation(event.position, cx);
+                    session.hover_annotation(event.position, event.modifiers.shift, cx);
                 });
                 return;
             }
@@ -271,13 +287,13 @@ impl OverlayView {
         }
         if self.session.read(cx).annotations().is_editing() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation_edit(event.position, cx)
+                session.drag_annotation_edit(event.position, event.modifiers.shift, cx)
             });
             return;
         }
         if self.session.read(cx).annotations().is_dragging() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation(event.position, cx)
+                session.drag_annotation(event.position, event.modifiers.shift, cx)
             });
             return;
         }

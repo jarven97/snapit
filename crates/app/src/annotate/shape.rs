@@ -3,6 +3,10 @@
 use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle};
 
 use super::arrow::*;
+pub(super) use super::geom::{
+    aabb, clamp_shift, constrain_angle_45, constrain_square, length, point_in_triangle,
+    point_to_segment, rebuild_shifted, span,
+};
 use super::line::{line_bounds_extra, line_hits};
 use super::{BEND_SNAP_STRAIGHT, HANDLE_HIT, HIT_SLACK, MIN_SPAN};
 
@@ -430,12 +434,35 @@ impl Shape {
 
     /// Move one handle to `(x, y)`. Box handles keep the opposite side fixed
     /// and stop at `MIN_SPAN`, so a rectangle never collapses into a line.
-    pub(super) fn drag_handle(&mut self, handle: Handle, x: f32, y: f32) {
+    pub(super) fn drag_handle(&mut self, handle: Handle, x: f32, y: f32, constrain: bool) {
         match self {
             Self::Rect { from, to, .. } | Self::Mosaic { from, to, .. } => {
                 let (bx, by, w, h) = aabb(*from, *to);
                 let (mut left, mut top, mut right, mut bottom) = (bx, by, bx + w, by + h);
                 let min = MIN_SPAN;
+                let (x, y) = if constrain {
+                    match handle {
+                        Handle::NorthWest => {
+                            let p = constrain_square([right, bottom], [x.min(right - min), y.min(bottom - min)]);
+                            (p[0], p[1])
+                        }
+                        Handle::NorthEast => {
+                            let p = constrain_square([left, bottom], [x.max(left + min), y.min(bottom - min)]);
+                            (p[0], p[1])
+                        }
+                        Handle::SouthEast => {
+                            let p = constrain_square([left, top], [x.max(left + min), y.max(top + min)]);
+                            (p[0], p[1])
+                        }
+                        Handle::SouthWest => {
+                            let p = constrain_square([right, top], [x.min(right - min), y.max(top + min)]);
+                            (p[0], p[1])
+                        }
+                        _ => (x, y),
+                    }
+                } else {
+                    (x, y)
+                };
                 match handle {
                     Handle::NorthWest => {
                         left = x.min(right - min);
@@ -468,8 +495,22 @@ impl Shape {
             | Self::Line {
                 from, to, bends, ..
             } => match handle {
-                Handle::Start => *from = [x, y],
-                Handle::End => *to = [x, y],
+                Handle::Start => {
+                    *from = if constrain {
+                        let anchor = bends.first().copied().unwrap_or(*to);
+                        constrain_angle_45(anchor, [x, y])
+                    } else {
+                        [x, y]
+                    };
+                }
+                Handle::End => {
+                    *to = if constrain {
+                        let anchor = bends.last().copied().unwrap_or(*from);
+                        constrain_angle_45(anchor, [x, y])
+                    } else {
+                        [x, y]
+                    };
+                }
                 Handle::Midpoint => {
                     if point_to_segment(x, y, *from, *to) <= BEND_SNAP_STRAIGHT {
                         bends.clear();
@@ -689,88 +730,5 @@ impl Shape {
 }
 
 
-pub(super) fn aabb(from: [f32; 2], to: [f32; 2]) -> (f32, f32, f32, f32) {
-    let x = from[0].min(to[0]);
-    let y = from[1].min(to[1]);
-    (x, y, (from[0] - to[0]).abs(), (from[1] - to[1]).abs())
-}
 
-pub(super) fn scaled_aabb(from: [f32; 2], to: [f32; 2], scale: f32) -> (i32, i32, u32, u32) {
-    let (x, y, w, h) = aabb(from, to);
-    (
-        (x * scale).round() as i32,
-        (y * scale).round() as i32,
-        (w * scale).round().max(1.0) as u32,
-        (h * scale).round().max(1.0) as u32,
-    )
-}
-
-fn span(from: [f32; 2], to: [f32; 2]) -> (f32, f32) {
-    ((from[0] - to[0]).abs(), (from[1] - to[1]).abs())
-}
-
-/// Clamp a drag delta so a shape of size `extent` keeps its whole body inside
-/// `[0, limit]`. A shape wider than the region is pinned to the near edge
-/// instead of collapsing the clamp range.
-pub(super) fn clamp_shift(delta: f32, start: f32, max_start: f32) -> f32 {
-    let low = -start;
-    let high = max_start - start;
-    if high >= low {
-        delta.clamp(low, high)
-    } else {
-        low
-    }
-}
-
-/// Rewrite `slot` as `original` moved by `(dx, dy)`. The result comes from the
-/// original every time, so a drag cannot drift, but a freehand stroke rebuilds
-/// its point list in the slot's own buffer: copying the whole stroke on every
-/// pointer move was the last allocation left in the drag path.
-pub(super) fn rebuild_shifted(slot: &mut Shape, original: &Shape, dx: f32, dy: f32) {
-    if let (
-        Shape::Pen {
-            points: dst,
-            style: dst_style,
-        },
-        Shape::Pen {
-            points: src,
-            style: src_style,
-        },
-    ) = (&mut *slot, original)
-    {
-        *dst_style = *src_style;
-        dst.clear();
-        dst.extend(src.iter().map(|p| [p[0] + dx, p[1] + dy]));
-        return;
-    }
-    *slot = original.clone();
-    slot.shift(dx, dy);
-}
-
-pub(super) fn length(from: [f32; 2], to: [f32; 2]) -> f32 {
-    let dx = from[0] - to[0];
-    let dy = from[1] - to[1];
-    dx.hypot(dy)
-}
-
-pub(super) fn point_to_segment(x: f32, y: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
-    let dx = to[0] - from[0];
-    let dy = to[1] - from[1];
-    let squared = dx * dx + dy * dy;
-    if squared < f32::EPSILON {
-        return length(from, [x, y]);
-    }
-    let t = (((x - from[0]) * dx + (y - from[1]) * dy) / squared).clamp(0.0, 1.0);
-    length([from[0] + t * dx, from[1] + t * dy], [x, y])
-}
-
-/// Winding-order agnostic: the point is inside when all three edge cross
-/// products share a sign (zero counts as inside, so the edges are pickable).
-fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
-    let cross = |u: [f32; 2], v: [f32; 2], w: [f32; 2]| {
-        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
-    };
-    let sides = [cross(a, b, p), cross(b, c, p), cross(c, a, p)];
-    sides.iter().all(|d| *d >= 0.0) || sides.iter().all(|d| *d <= 0.0)
-}
 

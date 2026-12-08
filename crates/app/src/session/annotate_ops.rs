@@ -76,12 +76,20 @@ impl CaptureSession {
         cx.notify();
     }
 
-    pub fn hover_annotation(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    pub fn hover_annotation(
+        &mut self,
+        position: Point<Pixels>,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(selection) = self.committed_selection() else {
             return false;
         };
         let local = local_point(selection.bounds(), position);
-        if self.annotations.pointer_hover(local[0], local[1]) {
+        if self
+            .annotations
+            .pointer_hover_constrained(local[0], local[1], constrain)
+        {
             cx.notify();
             return true;
         }
@@ -92,13 +100,17 @@ impl CaptureSession {
         &mut self,
         position: Point<Pixels>,
         double_click: bool,
+        constrain: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(selection) = self.committed_selection() else {
             return false;
         };
         let local = local_point(selection.bounds(), position);
-        if self.annotations.click_multi_arrow(local[0], local[1], double_click) {
+        if self
+            .annotations
+            .click_multi_arrow_constrained(local[0], local[1], double_click, constrain)
+        {
             cx.notify();
             return true;
         }
@@ -163,7 +175,12 @@ impl CaptureSession {
     }
 
     /// Follow the pointer while a picked shape is being moved or resized.
-    pub fn drag_annotation_edit(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn drag_annotation_edit(
+        &mut self,
+        position: Point<Pixels>,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(bounds) = self
             .committed_selection()
             .map(|selection| selection.bounds())
@@ -174,7 +191,10 @@ impl CaptureSession {
         let viewport = [bounds.size.width.as_f32(), bounds.size.height.as_f32()];
         // A pointer pinned against the edge of the region moves nothing, and
         // the canvas is expensive to repaint, so only ask when it changed.
-        if self.annotations.drag_edit(local[0], local[1], viewport) {
+        if self
+            .annotations
+            .drag_edit_constrained(local[0], local[1], viewport, constrain)
+        {
             cx.notify();
         }
     }
@@ -206,7 +226,12 @@ impl CaptureSession {
         cx.notify();
     }
 
-    pub fn drag_annotation(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn drag_annotation(
+        &mut self,
+        position: Point<Pixels>,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(selection) = self.committed_selection() else {
             return;
         };
@@ -214,7 +239,8 @@ impl CaptureSession {
             return;
         }
         let local = local_point(selection.bounds(), position);
-        self.annotations.pointer_move(local[0], local[1]);
+        self.annotations
+            .pointer_move_constrained(local[0], local[1], constrain);
         cx.notify();
     }
 
