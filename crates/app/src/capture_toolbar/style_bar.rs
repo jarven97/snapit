@@ -156,7 +156,7 @@ pub fn render_annotation_style_bar(
                 let item_icon_color = cx.theme().popover_foreground.to_rgb();
                 let mut list = v_flex()
                     .gap_0p5()
-                    .min_w(px(164.))
+                    .min_w(px(116.))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                 for style in ArrowStyle::ALL {
@@ -175,7 +175,7 @@ pub fn render_annotation_style_bar(
                             );
                         },
                     )
-                    .w(px(20.))
+                    .w(px(18.))
                     .h(px(14.))
                     .flex_none();
                     list = list.child(
@@ -185,6 +185,7 @@ pub fn render_annotation_style_bar(
                         )))
                         .small()
                         .ghost()
+                        .compact()
                         .w_full()
                         .selected(selected)
                         .accessibility_label(label.clone())
@@ -192,9 +193,16 @@ pub fn render_annotation_style_bar(
                             h_flex()
                                 .w_full()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(preview)
-                                .child(div().flex_1().text_left().text_xs().child(label)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_left()
+                                        .text_xs()
+                                        .whitespace_nowrap()
+                                        .child(label),
+                                ),
                         )
                         .on_click(move |event, window, cx| {
                             on_select(style, event, window, cx);
@@ -242,7 +250,7 @@ pub fn render_annotation_style_bar(
                 let item_icon_color = cx.theme().popover_foreground.to_rgb();
                 let mut list = v_flex()
                     .gap_0p5()
-                    .min_w(px(164.))
+                    .min_w(px(104.))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                 for style in LineStyle::ALL {
@@ -261,7 +269,7 @@ pub fn render_annotation_style_bar(
                             );
                         },
                     )
-                    .w(px(20.))
+                    .w(px(18.))
                     .h(px(14.))
                     .flex_none();
                     list = list.child(
@@ -271,6 +279,7 @@ pub fn render_annotation_style_bar(
                         )))
                         .small()
                         .ghost()
+                        .compact()
                         .w_full()
                         .selected(selected)
                         .accessibility_label(label.clone())
@@ -278,9 +287,16 @@ pub fn render_annotation_style_bar(
                             h_flex()
                                 .w_full()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(preview)
-                                .child(div().flex_1().text_left().text_xs().child(label)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_left()
+                                        .text_xs()
+                                        .whitespace_nowrap()
+                                        .child(label),
+                                ),
                         )
                         .on_click(move |event, window, cx| {
                             on_select(style, event, window, cx);
