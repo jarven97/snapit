@@ -17,6 +17,7 @@ pub enum ToolbarItem {
     Text,
     Step,
     Spotlight,
+    Loupe,
     Undo,
     Clear,
     Scroll,
@@ -31,7 +32,7 @@ pub enum ToolbarItem {
 }
 
 impl ToolbarItem {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Rect,
         Self::Arrow,
         Self::Line,
@@ -40,6 +41,7 @@ impl ToolbarItem {
         Self::Text,
         Self::Step,
         Self::Spotlight,
+        Self::Loupe,
         Self::Undo,
         Self::Clear,
         Self::Scroll,
@@ -63,6 +65,7 @@ impl ToolbarItem {
             Self::Text => "text",
             Self::Step => "step",
             Self::Spotlight => "spotlight",
+            Self::Loupe => "loupe",
             Self::Undo => "undo",
             Self::Clear => "clear",
             Self::Scroll => "scroll",
@@ -87,6 +90,7 @@ impl ToolbarItem {
             "text" => Some(Self::Text),
             "step" => Some(Self::Step),
             "spotlight" => Some(Self::Spotlight),
+            "loupe" => Some(Self::Loupe),
             "undo" => Some(Self::Undo),
             "clear" => Some(Self::Clear),
             "scroll" => Some(Self::Scroll),
@@ -112,6 +116,7 @@ impl ToolbarItem {
             Self::Text => Some(AnnotationTool::Text),
             Self::Step => Some(AnnotationTool::Step),
             Self::Spotlight => Some(AnnotationTool::Spotlight),
+            Self::Loupe => Some(AnnotationTool::Loupe),
             _ => None,
         }
     }
@@ -497,6 +502,7 @@ fn default_toolbar_slots() -> Vec<ToolbarSlot> {
         ToolbarSlot::Item(ToolbarItem::Text),
         ToolbarSlot::Item(ToolbarItem::Step),
         ToolbarSlot::Item(ToolbarItem::Spotlight),
+        ToolbarSlot::Item(ToolbarItem::Loupe),
         ToolbarSlot::More,
         ToolbarSlot::Divider,
         ToolbarSlot::Item(ToolbarItem::Undo),

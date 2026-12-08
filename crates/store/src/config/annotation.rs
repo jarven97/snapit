@@ -35,10 +35,11 @@ pub enum AnnotationTool {
     Text,
     Step,
     Spotlight,
+    Loupe,
 }
 
 impl AnnotationTool {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Rect,
         Self::Arrow,
         Self::Line,
@@ -47,6 +48,7 @@ impl AnnotationTool {
         Self::Text,
         Self::Step,
         Self::Spotlight,
+        Self::Loupe,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -59,6 +61,7 @@ impl AnnotationTool {
             Self::Text => "text",
             Self::Step => "step",
             Self::Spotlight => "spotlight",
+            Self::Loupe => "loupe",
         }
     }
 
@@ -72,6 +75,7 @@ impl AnnotationTool {
             "text" => Some(Self::Text),
             "step" => Some(Self::Step),
             "spotlight" => Some(Self::Spotlight),
+            "loupe" => Some(Self::Loupe),
             _ => None,
         }
     }
@@ -83,6 +87,7 @@ impl AnnotationTool {
             Self::Text => 16,
             Self::Step => 12,
             Self::Spotlight => 55,
+            Self::Loupe => 56,
         };
         AnnotationStyle {
             color: 0xEF4444,
@@ -98,6 +103,7 @@ impl AnnotationTool {
             Self::Text => (10, 72),
             Self::Step => (8, 40),
             Self::Spotlight => (20, 85),
+            Self::Loupe => (30, 120),
         }
     }
 
@@ -130,6 +136,9 @@ fn default_step() -> AnnotationStyle {
 }
 fn default_spotlight() -> AnnotationStyle {
     AnnotationTool::Spotlight.default_style()
+}
+fn default_loupe() -> AnnotationStyle {
+    AnnotationTool::Loupe.default_style()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +177,8 @@ pub struct AnnotationConfig {
     pub step_style: StepStyle,
     #[serde(default = "default_spotlight")]
     pub spotlight: AnnotationStyle,
+    #[serde(default = "default_loupe")]
+    pub loupe: AnnotationStyle,
     /// Display order of annotation tools across screenshot, scroll-capture, and editor toolbars.
     #[serde(
         default = "default_toolbar_order",
@@ -190,6 +201,7 @@ impl AnnotationConfig {
             AnnotationTool::Text => self.text,
             AnnotationTool::Step => self.step,
             AnnotationTool::Spotlight => self.spotlight,
+            AnnotationTool::Loupe => self.loupe,
         }
     }
 
@@ -203,6 +215,7 @@ impl AnnotationConfig {
             AnnotationTool::Text => &mut self.text,
             AnnotationTool::Step => &mut self.step,
             AnnotationTool::Spotlight => &mut self.spotlight,
+            AnnotationTool::Loupe => &mut self.loupe,
         };
         *slot = style;
     }
@@ -293,6 +306,7 @@ impl AnnotationConfig {
         self.step = defaults.step;
         self.step_style = defaults.step_style;
         self.spotlight = defaults.spotlight;
+        self.loupe = defaults.loupe;
     }
 }
 
@@ -316,6 +330,7 @@ impl Default for AnnotationConfig {
             step: style(AnnotationTool::Step),
             step_style: StepStyle::default(),
             spotlight: style(AnnotationTool::Spotlight),
+            loupe: style(AnnotationTool::Loupe),
             toolbar_order: default_toolbar_order(),
             toolbar_hidden: Vec::new(),
         }
