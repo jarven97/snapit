@@ -298,7 +298,7 @@ fn open_panel_window(
 ) -> Result<(AnyWindowHandle, Option<WeakEntity<SettingsView>>)> {
     let (window_size, min_size) = match panel {
         Panel::Ocr => (size(px(480.), px(420.)), size(px(360.), px(280.))),
-        Panel::Settings => (size(px(860.), px(640.)), size(px(620.), px(440.))),
+        Panel::Settings => (size(px(980.), px(660.)), size(px(760.), px(480.))),
         Panel::History => (size(px(640.), px(640.)), size(px(480.), px(360.))),
         Panel::Permissions => (size(px(520.), px(360.)), size(px(420.), px(280.))),
         Panel::Update => (size(px(520.), px(460.)), size(px(420.), px(360.))),

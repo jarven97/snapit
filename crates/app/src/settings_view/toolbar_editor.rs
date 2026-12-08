@@ -211,14 +211,19 @@ fn drop_on_pool(payload: ToolbarDragPayload, pool_pos: Option<usize>, cx: &mut A
     });
 }
 
+fn pool_accepts_drop(payload: &ToolbarDragPayload, visible_count: usize) -> bool {
+    match payload {
+        ToolbarDragPayload::ToolbarSlot { slot: ToolbarSlot::Item(_), .. } => visible_count > 1,
+        ToolbarDragPayload::ToolbarSlot { .. } => true,
+        _ => false,
+    }
+}
+
 fn reset_toolbar(cx: &mut App) {
     log::info!("settings: reset screenshot toolbar layout");
     AppSettings::update(cx, |config| {
         config.capture.toolbar.reset();
-        config
-            .capture
-            .toolbar
-            .sync_annotation_toolbar(&mut config.annotations);
+        config.capture.toolbar.sync_annotation_toolbar(&mut config.annotations);
     });
 }
 
@@ -427,7 +432,7 @@ impl SettingsView {
                                 can_undo: true,
                                 capture_actions_disabled: false,
                                 anim_format_label: Some(anim_label.as_str()),
-                                allow_wrap: true,
+                                allow_wrap: false,
                                 show_empty_more: true,
                                 more_open: Some(more_open_state),
                                 on_item_click,
@@ -460,6 +465,17 @@ impl SettingsView {
                                         .bg(cx.theme().tokens.drop_target)
                                 } else {
                                     style
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Left, {
+                                let view = toolbar_view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        if this.preview_style_open {
+                                            this.preview_style_open = false;
+                                            cx.notify();
+                                        }
+                                    });
                                 }
                             })
                             .on_drop::<ToolbarDragPayload>(move |payload, _, cx| {
@@ -500,50 +516,53 @@ impl SettingsView {
                                     ),
                             )
                             .child(
-                                capture_toolbar::toolbar_card(&theme)
-                                    .max_w_full()
-                                    .child(live_toolbar),
-                            )
-                            .when(style_open, |this| {
-                                this.child(
-                                    capture_toolbar::toolbar_card(&theme)
-                                        .h(px(capture_toolbar::STYLE_BAR_HEIGHT))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .child(capture_toolbar::render_annotation_style_bar(
-                                            "tb-prev-style",
-                                            current_tool,
-                                            preview_size,
-                                            &color_picker,
-                                            &size_slider,
-                                            Some(capture_toolbar::ArrowStyleControls {
-                                                current_rect_style: annotations.rect_style,
-                                                on_select_rect_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.rect_style = s)),
-                                                current: annotations.arrow_style,
-                                                on_select: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_style = s)),
-                                                current_line_style: annotations.line_style,
-                                                on_select_line_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.line_style = s)),
-                                                current_pen_style: annotations.pen_style,
-                                                on_select_pen_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.pen_style = s)),
-                                                current_mosaic_style: annotations.mosaic_style,
-                                                on_select_mosaic_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.mosaic_style = s)),
-                                                current_text_style: annotations.text_style,
-                                                on_select_text_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.text_style = s)),
-                                                current_step_style: annotations.step_style,
-                                                on_select_step_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.step_style = s)),
-                                                on_reset_step: None,
-                                                current_path: annotations.arrow_path,
-                                                on_select_path: Box::new(|p, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_path = p)),
-                                            }),
-                                            None,
-                                            &theme,
-                                        )),
-                                )
-                            });
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_start()
+                                    .child(capture_toolbar::toolbar_card(&theme).child(live_toolbar))
+                                    .when(style_open, |this| {
+                                        let style_card = capture_toolbar::toolbar_card(&theme)
+                                            .h(px(capture_toolbar::STYLE_BAR_HEIGHT))
+                                            .occlude()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                            .child(capture_toolbar::render_annotation_style_bar(
+                                                "tb-prev-style",
+                                                current_tool,
+                                                preview_size,
+                                                &color_picker,
+                                                &size_slider,
+                                                Some(capture_toolbar::ArrowStyleControls {
+                                                    current_rect_style: annotations.rect_style,
+                                                    on_select_rect_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.rect_style = s)),
+                                                    current: annotations.arrow_style,
+                                                    on_select: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_style = s)),
+                                                    current_line_style: annotations.line_style,
+                                                    on_select_line_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.line_style = s)),
+                                                    current_pen_style: annotations.pen_style,
+                                                    on_select_pen_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.pen_style = s)),
+                                                    current_mosaic_style: annotations.mosaic_style,
+                                                    on_select_mosaic_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.mosaic_style = s)),
+                                                    current_text_style: annotations.text_style,
+                                                    on_select_text_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.text_style = s)),
+                                                    current_step_style: annotations.step_style,
+                                                    on_select_step_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.step_style = s)),
+                                                    on_reset_step: None,
+                                                    current_path: annotations.arrow_path,
+                                                    on_select_path: Box::new(|p, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_path = p)),
+                                                }),
+                                                None,
+                                                &theme,
+                                            ));
+                                        this.child(
+                                            gpui_kit::deferred(
+                                                div().absolute().top_full().left_0().pt_1p5().child(style_card),
+                                            )
+                                            .with_priority(1),
+                                        )
+                                    }),
+                            );
 
                         // Block 2 (bottom): hidden / More pool + draggable More & Divider palette.
                         let pool_title = if toolbar.show_more {
@@ -725,25 +744,11 @@ impl SettingsView {
                             .border_color(theme.border)
                             .bg(theme.background)
                             .can_drop(move |any, _, _| {
-                                any.downcast_ref::<ToolbarDragPayload>().is_some_and(|p| match p {
-                                    ToolbarDragPayload::ToolbarSlot {
-                                        slot: ToolbarSlot::Item(_),
-                                        ..
-                                    } => visible_count > 1,
-                                    ToolbarDragPayload::ToolbarSlot { .. } => true,
-                                    _ => false,
-                                })
+                                any.downcast_ref::<ToolbarDragPayload>()
+                                    .is_some_and(|p| pool_accepts_drop(p, visible_count))
                             })
                             .drag_over::<ToolbarDragPayload>(move |style, payload, _, cx| {
-                                let accepts = match payload {
-                                    ToolbarDragPayload::ToolbarSlot {
-                                        slot: ToolbarSlot::Item(_),
-                                        ..
-                                    } => visible_count > 1,
-                                    ToolbarDragPayload::ToolbarSlot { .. } => true,
-                                    _ => false,
-                                };
-                                if accepts {
+                                if pool_accepts_drop(payload, visible_count) {
                                     style
                                         .border_color(cx.theme().drag_border)
                                         .bg(cx.theme().tokens.drop_target)
