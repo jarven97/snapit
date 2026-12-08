@@ -47,11 +47,15 @@ impl OverlayView {
         // (and starts a move or a handle drag) instead of drawing over it.
         // Picking wins over the resize band and over double-click-to-copy,
         // both of which would otherwise swallow a click near the shapes.
+        let mapped_pos = self
+            .session
+            .read(cx)
+            .map_point_to_selection_frame(frame_ix, event.position);
         if self.session.read(cx).annotations().is_drawing_multi_arrow() {
             self.hover_handle = None;
             self.session.update(cx, |session, cx| {
                 session.click_multi_arrow(
-                    event.position,
+                    mapped_pos,
                     event.click_count >= 2,
                     event.modifiers.shift,
                     cx,
@@ -60,14 +64,15 @@ impl OverlayView {
             return;
         }
         let picking = !self.session.read(cx).multi_selection()
-            && self
-                .session
-                .read(cx)
-                .committed_selection()
-                .is_some_and(|selection| selection.frame_ix() == frame_ix);
+            && self.session.read(cx).committed_selection().is_some_and(|selection| {
+                self.session
+                    .read(cx)
+                    .selection_bounds_in_frame(selection, frame_ix)
+                    .is_some()
+            });
         if picking {
             let picked = self.session.update(cx, |session, cx| {
-                session.pick_annotation_at(event.position, event.click_count >= 2, cx)
+                session.pick_annotation_at(mapped_pos, event.click_count >= 2, cx)
             });
             match picked {
                 AnnotationPick::Shape | AnnotationPick::Handle => {
@@ -87,8 +92,12 @@ impl OverlayView {
             .session
             .read(cx)
             .committed_selection()
-            .filter(|selection| selection.frame_ix() == frame_ix)
-            .and_then(|selection| ResizeHandle::at(selection.bounds(), event.position));
+            .and_then(|selection| {
+                self.session
+                    .read(cx)
+                    .selection_bounds_in_frame(selection, frame_ix)
+            })
+            .and_then(|bounds| ResizeHandle::at(bounds, event.position));
         if let Some(handle) = handle {
             self.hover_handle = Some(handle);
             self.session.update(cx, |session, cx| {
@@ -105,12 +114,12 @@ impl OverlayView {
                 self.request(SessionCommand::Copy, cx);
                 return;
             }
-            // Annotations belong to one region; multi-region captures are
-            // copied/saved/pinned as one combined image instead. Anything
-            // pickable was already taken (and cleared) above, so this is a
-            // press on empty canvas: draw with the armed tool.
+            let mapped = self
+                .session
+                .read(cx)
+                .map_point_to_selection_frame(frame_ix, event.position);
             self.session.update(cx, |session, cx| {
-                session.begin_annotation(event.position, cx)
+                session.begin_annotation(mapped, cx)
             });
             return;
         }
@@ -153,11 +162,19 @@ impl OverlayView {
                 let session = self.session.read(cx);
                 !session.collecting() && !session.is_composed()
             })
-            .filter(|selection| selection.frame_ix() == frame_ix)
-            .and_then(|selection| ResizeHandle::at(selection.bounds(), position));
+            .and_then(|selection| {
+                self.session
+                    .read(cx)
+                    .selection_bounds_in_frame(selection, frame_ix)
+            })
+            .and_then(|bounds| ResizeHandle::at(bounds, position));
+        let mapped = self
+            .session
+            .read(cx)
+            .map_point_to_selection_frame(frame_ix, position);
         let over_shape = next.is_none()
             && !self.session.read(cx).multi_selection()
-            && self.session.read(cx).annotation_under(position);
+            && self.session.read(cx).annotation_under(mapped);
         if next != self.hover_handle || over_shape != self.hover_shape {
             self.hover_handle = next;
             self.hover_shape = over_shape;
@@ -266,10 +283,14 @@ impl OverlayView {
             cx.notify();
         }
         let frame_ix = self.frame_ix;
+        let mapped = self
+            .session
+            .read(cx)
+            .map_point_to_selection_frame(frame_ix, event.position);
         if event.pressed_button != Some(MouseButton::Left) {
             if self.session.read(cx).annotations().is_drawing_multi_arrow() {
                 self.session.update(cx, |session, cx| {
-                    session.hover_annotation(event.position, event.modifiers.shift, cx);
+                    session.hover_annotation(mapped, event.modifiers.shift, cx);
                 });
                 return;
             }
@@ -287,13 +308,13 @@ impl OverlayView {
         }
         if self.session.read(cx).annotations().is_editing() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation_edit(event.position, event.modifiers.shift, cx)
+                session.drag_annotation_edit(mapped, event.modifiers.shift, cx)
             });
             return;
         }
         if self.session.read(cx).annotations().is_dragging() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation(event.position, event.modifiers.shift, cx)
+                session.drag_annotation(mapped, event.modifiers.shift, cx)
             });
             return;
         }
