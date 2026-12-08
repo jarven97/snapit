@@ -19,8 +19,8 @@ impl CaptureSession {
             return point(px(0.), px(0.));
         };
         point(
-            from.display_bounds().origin.x - to.display_bounds().origin.x,
-            from.display_bounds().origin.y - to.display_bounds().origin.y,
+            from.desktop_bounds().origin.x - to.desktop_bounds().origin.x,
+            from.desktop_bounds().origin.y - to.desktop_bounds().origin.y,
         )
     }
 
@@ -75,13 +75,13 @@ impl CaptureSession {
         let Some(base) = self.frames.get(frame_ix).and_then(Option::as_ref) else {
             return Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)));
         };
-        let base_origin = base.display_bounds().origin;
+        let base_origin = base.desktop_bounds().origin;
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for frame in self.frames.iter().flatten() {
-            let db = frame.display_bounds();
+            let db = frame.desktop_bounds();
             let left = (db.origin.x - base_origin.x).as_f32();
             let top = (db.origin.y - base_origin.y).as_f32();
             min_x = min_x.min(left);
@@ -128,14 +128,14 @@ impl CaptureSession {
         let selection = self.selection?;
         let base = self.frames.get(selection.frame_ix)?.as_ref()?;
         let b = selection.bounds();
-        let right_x = base.display_bounds().origin.x + b.origin.x + b.size.width - px(1.);
-        let bottom_y = base.display_bounds().origin.y + b.origin.y + b.size.height - px(1.);
+        let right_x = base.desktop_bounds().origin.x + b.origin.x + b.size.width - px(1.);
+        let bottom_y = base.desktop_bounds().origin.y + b.origin.y + b.size.height - px(1.);
         let probe = point(right_x, bottom_y);
         self.frames
             .iter()
             .enumerate()
             .find_map(|(ix, slot)| {
-                let db = slot.as_ref()?.display_bounds();
+                let db = slot.as_ref()?.desktop_bounds();
                 db.contains(&probe).then_some(ix)
             })
             .or(Some(selection.frame_ix))
