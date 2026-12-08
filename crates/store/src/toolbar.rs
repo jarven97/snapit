@@ -231,7 +231,23 @@ impl ToolbarConfig {
         for item in ToolbarItem::ALL {
             if !seen_items.contains(&item) && !hidden.contains(&item) {
                 seen_items.push(item);
-                slots.push(ToolbarSlot::Item(item));
+                if item.as_annotation_tool().is_some() {
+                    let insert_at = slots
+                        .iter()
+                        .rposition(|slot| {
+                            matches!(slot, ToolbarSlot::Item(existing) if existing.as_annotation_tool().is_some())
+                        })
+                        .map(|ix| ix + 1)
+                        .or_else(|| {
+                            slots
+                                .iter()
+                                .position(|slot| matches!(slot, ToolbarSlot::More))
+                        })
+                        .unwrap_or(slots.len());
+                    slots.insert(insert_at, ToolbarSlot::Item(item));
+                } else {
+                    slots.push(ToolbarSlot::Item(item));
+                }
             }
         }
         if seen_items.is_empty()
@@ -676,5 +692,26 @@ mod tests {
             .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
             .unwrap();
         assert!(!tb.hide_item_at_pool_pos(last_ix, None));
+    }
+
+    #[test]
+    fn newly_added_annotation_tools_join_annotation_group_in_existing_configs() {
+        let old_toml = r#"
+[capture.toolbar]
+slots = ["rect", "arrow", "line", "pen", "mosaic", "text", "step", "more", "divider", "undo", "clear", "divider", "scroll", "record_animation", "record_video", "edit", "divider", "ocr", "pin", "save", "cancel", "copy"]
+"#;
+        let config = Config::from_toml(old_toml).unwrap();
+        let slots = &config.capture.toolbar.slots;
+        let step_ix = slots
+            .iter()
+            .position(|s| *s == ToolbarSlot::Item(ToolbarItem::Step))
+            .unwrap();
+        let more_ix = slots
+            .iter()
+            .position(|s| *s == ToolbarSlot::More)
+            .unwrap();
+        assert_eq!(slots[step_ix + 1], ToolbarSlot::Item(ToolbarItem::Spotlight));
+        assert_eq!(slots[step_ix + 2], ToolbarSlot::Item(ToolbarItem::Loupe));
+        assert!(step_ix + 2 < more_ix);
     }
 }
