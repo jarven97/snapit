@@ -261,6 +261,13 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn redo_annotations(&mut self, cx: &mut Context<Self>) {
+        if self.annotations.can_redo() {
+            self.annotations.redo();
+            cx.notify();
+        }
+    }
+
     pub fn clear_annotations(&mut self, cx: &mut Context<Self>) {
         self.annotations.clear();
         cx.notify();

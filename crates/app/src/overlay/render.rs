@@ -198,6 +198,11 @@ impl Render for OverlayView {
                 this.session
                     .update(cx, |session, cx| session.undo_annotations(cx));
             }))
+            .on_action(cx.listener(|this, _: &RedoAnnotations, _, cx| {
+                this.style_open = false;
+                this.session
+                    .update(cx, |session, cx| session.redo_annotations(cx));
+            }))
             .on_action(cx.listener(|this, _: &ClearAnnotations, _, cx| {
                 this.style_open = false;
                 this.session

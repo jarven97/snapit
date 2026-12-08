@@ -99,6 +99,7 @@ actions!(
         RecordVideo,
         EditSelection,
         UndoAnnotations,
+        RedoAnnotations,
         ClearAnnotations,
         SelectFullScreen,
         CopyColor
@@ -117,9 +118,19 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(crate::shortcut!("c"), CopySelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SaveSelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("z"), UndoAnnotations, Some(CONTEXT)),
+        KeyBinding::new(crate::shortcut!("shift-z"), RedoAnnotations, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-y", RedoAnnotations, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(TYPING_CONTEXT)),
         KeyBinding::new("enter", ConfirmSelection, Some(TYPING_CONTEXT)),
         KeyBinding::new(crate::shortcut!("z"), UndoAnnotations, Some(TYPING_CONTEXT)),
+        KeyBinding::new(
+            crate::shortcut!("shift-z"),
+            RedoAnnotations,
+            Some(TYPING_CONTEXT),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-y", RedoAnnotations, Some(TYPING_CONTEXT)),
     ]);
 }
 

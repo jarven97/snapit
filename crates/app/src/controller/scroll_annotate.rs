@@ -383,6 +383,15 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn redo_scroll_annotation(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.redo();
+        Self::resume_scroll_annotation_auto(active);
+        cx.notify();
+    }
+
     pub fn clear_scroll_annotations(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;

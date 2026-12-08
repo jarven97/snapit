@@ -645,3 +645,30 @@ fn line_style_can_be_changed_on_selection_and_undone() {
     assert_eq!(*line_style, LineStyle::Dashed);
 }
 
+#[test]
+fn undo_and_redo_restore_edits_and_translate_redo_stack() {
+    let mut layer = Layer::default();
+    assert!(!layer.can_redo());
+
+    rect(&mut layer, (10.0, 10.0), (50.0, 50.0));
+    layer.set_color(0x22C55E);
+    assert_eq!(layer.committed()[0].style().color, 0x22C55E);
+
+    layer.undo();
+    assert!(layer.can_redo());
+    assert_eq!(layer.committed()[0].style().color, Style::default().color);
+
+    layer.translate(0.0, 20.0);
+    layer.redo();
+    assert!(!layer.can_redo());
+    assert_eq!(layer.committed()[0].style().color, 0x22C55E);
+    assert_eq!(layer.committed()[0].extents(), (10.0, 30.0, 40.0, 40.0));
+
+    // A fresh edit after undo clears the redo stack.
+    layer.undo();
+    assert!(layer.can_redo());
+    rect(&mut layer, (80.0, 80.0), (120.0, 120.0));
+    assert!(!layer.can_redo());
+    assert_eq!(layer.committed().len(), 2);
+}
+
