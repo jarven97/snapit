@@ -2,7 +2,7 @@
 
 use snapit_store::{
     AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle,
-    RectStyle, StepStyle, TextStyle,
+    RectStyle, StepStyle, TextFont, TextStyle,
 };
 
 use super::arrow::*;
@@ -148,6 +148,7 @@ pub enum Shape {
         at: [f32; 2],
         text: String,
         text_style: TextStyle,
+        text_font: TextFont,
         style: Style,
     },
     Step {
@@ -306,6 +307,7 @@ impl Shape {
                 text,
                 text_style,
                 style,
+                ..
             } => {
                 let (w, h) = text_extents(text, *text_style, style.size);
                 (at[0], at[1], w, h)
@@ -499,6 +501,7 @@ impl Shape {
                 text,
                 text_style,
                 style,
+                ..
             } => {
                 let (w, h) = text_extents(text, *text_style, style.size);
                 (at[0] - 4.0, at[1] - 4.0, w + 8.0, h + 8.0)

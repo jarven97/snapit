@@ -7,7 +7,8 @@
 use std::{ops::Range, sync::Arc};
 
 pub use snapit_store::{
-    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextStyle,
+    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
+    TextStyle,
 };
 use snapit_store::AnnotationConfig;
 
@@ -40,7 +41,7 @@ pub(crate) use line::paint_line_style_preview;
 pub(crate) use mosaic_blur::paint_mosaic_style_preview;
 pub(crate) use rect::paint_rect_style_preview;
 pub(crate) use step::paint_step_style_preview;
-pub(crate) use text::paint_text_style_preview;
+pub(crate) use text::{paint_text_font_preview, paint_text_style_preview};
 pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped, paint_pen_style_preview};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
@@ -402,6 +403,7 @@ impl Layer {
                     at: p,
                     text: String::new(),
                     text_style: self.defaults.text_style,
+                    text_font: self.defaults.text_font,
                     style,
                 });
                 self.typing = true;

@@ -6,7 +6,7 @@ use gpui_kit::{
     App, Bounds, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, UnderlineStyle, Window,
     fill, font, point, px, rgb, size,
 };
-use snapit_store::TextStyle;
+use snapit_store::{TextFont, TextStyle};
 
 use super::paint::{gpui_pt, stroke_gpui_box, text_edit_box};
 use super::Style;
@@ -46,15 +46,49 @@ pub(super) fn text_extents(text: &str, text_style: TextStyle, font_size: f32) ->
     (w, h)
 }
 
+pub(super) fn gpui_font_family(text_font: TextFont) -> &'static str {
+    #[cfg(target_os = "macos")]
+    match text_font {
+        TextFont::System => ".SystemUIFont",
+        TextFont::Serif => "Songti SC",
+        TextFont::Mono => "Menlo",
+        TextFont::Rounded => "Hiragino Maru Gothic ProN",
+        TextFont::Handwriting => "Kaiti SC",
+        TextFont::Display => "Impact",
+    }
+    #[cfg(target_os = "windows")]
+    match text_font {
+        TextFont::System => ".SystemUIFont",
+        TextFont::Serif => "SimSun",
+        TextFont::Mono => "Consolas",
+        TextFont::Rounded => "YouYuan",
+        TextFont::Handwriting => "KaiTi",
+        TextFont::Display => "Impact",
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    match text_font {
+        TextFont::System | TextFont::Rounded => ".SystemUIFont",
+        TextFont::Serif | TextFont::Handwriting => "DejaVu Serif",
+        TextFont::Mono => "DejaVu Sans Mono",
+        TextFont::Display => "DejaVu Sans",
+    }
+}
+
 pub(super) fn styled_text_runs(
     shown: &str,
     marked: Option<Range<usize>>,
     color: Hsla,
     bold: bool,
+    text_font: TextFont,
 ) -> Vec<TextRun> {
+    let family = gpui_font_family(text_font);
     let make_font = || {
-        let f = font(".SystemUIFont");
-        if bold { f.bold() } else { f }
+        let f = font(family);
+        if bold || text_font == TextFont::Display {
+            f.bold()
+        } else {
+            f
+        }
     };
     let plain = |len: usize| TextRun {
         len,
@@ -102,6 +136,7 @@ pub(super) fn paint_gpui_text_styled(
     at: [f32; 2],
     text: &str,
     text_style: TextStyle,
+    text_font: TextFont,
     marked: Option<Range<usize>>,
     caret: bool,
     style: Style,
@@ -140,7 +175,7 @@ pub(super) fn paint_gpui_text_styled(
                 (start < end).then(|| (start - byte_offset)..(end - byte_offset))
             })
         };
-        let runs = styled_text_runs(shown, line_marked, fg_color.into(), bold);
+        let runs = styled_text_runs(shown, line_marked, fg_color.into(), bold, text_font);
         let line = window.text_system().shape_line(
             SharedString::from(shown.to_string()),
             font_size,
@@ -190,7 +225,7 @@ pub(super) fn paint_gpui_text_styled(
             if raw.is_empty() {
                 continue;
             }
-            let halo_runs = styled_text_runs(raw, None, halo.into(), true);
+            let halo_runs = styled_text_runs(raw, None, halo.into(), true, text_font);
             let halo_line = window.text_system().shape_line(
                 SharedString::from((*raw).to_string()),
                 font_size,
@@ -286,6 +321,35 @@ pub(crate) fn paint_text_style_preview(
             font(".SystemUIFont")
         },
         color: fg.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(SharedString::from(label), font_size, &[run], None);
+    let lh = line.ascent + line.descent;
+    let cx_pos = bounds.origin.x + (bounds.size.width - line.width()) / 2.;
+    let cy_pos = bounds.origin.y + (bounds.size.height - lh) / 2.;
+    let _ = line.paint(point(cx_pos, cy_pos), lh, TextAlign::Left, None, window, cx);
+}
+
+/// Paints a compact "Aa" preview rendered in `text_font` for toolbar pickers.
+pub(crate) fn paint_text_font_preview(
+    window: &mut Window,
+    cx: &mut App,
+    bounds: Bounds<Pixels>,
+    text_font: TextFont,
+    color: gpui_kit::Rgba,
+) {
+    let h = bounds.size.height.as_f32();
+    let font_size = px((h * 0.72).clamp(10.0, 13.0));
+    let label = "Aa";
+    let f = font(gpui_font_family(text_font));
+    let run = TextRun {
+        len: label.len(),
+        font: if text_font == TextFont::Display { f.bold() } else { f },
+        color: color.into(),
         background_color: None,
         underline: None,
         strikethrough: None,

@@ -546,6 +546,8 @@ impl SettingsView {
                                                     on_select_mosaic_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.mosaic_style = s)),
                                                     current_text_style: annotations.text_style,
                                                     on_select_text_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.text_style = s)),
+                                                    current_text_font: annotations.text_font,
+                                                    on_select_text_font: Box::new(|f, _, _, cx| AppSettings::update(cx, |c| c.annotations.text_font = f)),
                                                     current_step_style: annotations.step_style,
                                                     on_select_step_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.step_style = s)),
                                                     on_reset_step: None,

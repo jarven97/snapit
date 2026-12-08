@@ -257,6 +257,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 at,
                 text,
                 text_style,
+                text_font,
                 style,
             } => {
                 let mut scaled = *style;
@@ -274,6 +275,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     z(*at),
                     text,
                     *text_style,
+                    *text_font,
                     marked,
                     active_draft,
                     scaled,
@@ -495,7 +497,7 @@ pub fn draft_text_bounds_for_range(
 
 #[cfg(test)]
 pub(super) fn text_runs(shown: &str, marked: Option<Range<usize>>, color: Hsla) -> Vec<TextRun> {
-    styled_text_runs(shown, marked, color, false)
+    styled_text_runs(shown, marked, color, false, super::TextFont::System)
 }
 
 

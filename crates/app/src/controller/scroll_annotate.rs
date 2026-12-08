@@ -569,6 +569,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_text_font(
+        &mut self,
+        text_font: crate::annotate::TextFont,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_text_font(text_font);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_step_style(
         &mut self,
         step_style: crate::annotate::StepStyle,
