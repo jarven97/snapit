@@ -154,63 +154,52 @@ pub fn render_annotation_style_bar(
             .content(move |_, _, cx| {
                 let popover_entity = cx.entity().clone();
                 let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut list = v_flex()
+                let mut grid = v_flex()
                     .gap_0p5()
-                    .min_w(px(116.))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for style in ArrowStyle::ALL {
-                    let on_select = on_select.clone();
-                    let popover_entity = popover_entity.clone();
-                    let label = arrow_style_label(style);
-                    let selected = current_style == style;
-                    let preview = canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            annotate::paint_arrow_style_preview(
-                                window,
-                                bounds,
-                                style,
-                                item_icon_color,
-                            );
-                        },
-                    )
-                    .w(px(18.))
-                    .h(px(14.))
-                    .flex_none();
-                    list = list.child(
-                        Button::new(SharedString::from(format!(
-                            "{id_prefix}-arrow-{}",
-                            style.as_str()
-                        )))
-                        .small()
-                        .ghost()
-                        .compact()
-                        .w_full()
-                        .selected(selected)
-                        .accessibility_label(label.clone())
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_1p5()
-                                .child(preview)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_left()
-                                        .text_xs()
-                                        .whitespace_nowrap()
-                                        .child(label),
-                                ),
+                for row_styles in ArrowStyle::ALL.chunks(3) {
+                    let mut row = h_flex().gap_0p5().items_center();
+                    for &style in row_styles {
+                        let on_select = on_select.clone();
+                        let popover_entity = popover_entity.clone();
+                        let label = arrow_style_label(style);
+                        let selected = current_style == style;
+                        let preview = canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                annotate::paint_arrow_style_preview(
+                                    window,
+                                    bounds,
+                                    style,
+                                    item_icon_color,
+                                );
+                            },
                         )
-                        .on_click(move |event, window, cx| {
-                            on_select(style, event, window, cx);
-                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                        }),
-                    );
+                        .w(px(24.))
+                        .h(px(16.))
+                        .flex_none();
+                        row = row.child(
+                            Button::new(SharedString::from(format!(
+                                "{id_prefix}-arrow-{}",
+                                style.as_str()
+                            )))
+                            .small()
+                            .ghost()
+                            .compact()
+                            .selected(selected)
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .child(preview)
+                            .on_click(move |event, window, cx| {
+                                on_select(style, event, window, cx);
+                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                            }),
+                        );
+                    }
+                    grid = grid.child(row);
                 }
-                list
+                grid
             });
 
             let current_line_style = controls.current_line_style;
@@ -248,63 +237,52 @@ pub fn render_annotation_style_bar(
             .content(move |_, _, cx| {
                 let popover_entity = cx.entity().clone();
                 let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut list = v_flex()
+                let mut grid = v_flex()
                     .gap_0p5()
-                    .min_w(px(104.))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for style in LineStyle::ALL {
-                    let on_select = on_select_line_style.clone();
-                    let popover_entity = popover_entity.clone();
-                    let label = line_style_label(style);
-                    let selected = current_line_style == style;
-                    let preview = canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            annotate::paint_line_style_preview(
-                                window,
-                                bounds,
-                                style,
-                                item_icon_color,
-                            );
-                        },
-                    )
-                    .w(px(18.))
-                    .h(px(14.))
-                    .flex_none();
-                    list = list.child(
-                        Button::new(SharedString::from(format!(
-                            "{id_prefix}-line-{}",
-                            style.as_str()
-                        )))
-                        .small()
-                        .ghost()
-                        .compact()
-                        .w_full()
-                        .selected(selected)
-                        .accessibility_label(label.clone())
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_1p5()
-                                .child(preview)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_left()
-                                        .text_xs()
-                                        .whitespace_nowrap()
-                                        .child(label),
-                                ),
+                for row_styles in LineStyle::ALL.chunks(2) {
+                    let mut row = h_flex().gap_0p5().items_center();
+                    for &style in row_styles {
+                        let on_select = on_select_line_style.clone();
+                        let popover_entity = popover_entity.clone();
+                        let label = line_style_label(style);
+                        let selected = current_line_style == style;
+                        let preview = canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                annotate::paint_line_style_preview(
+                                    window,
+                                    bounds,
+                                    style,
+                                    item_icon_color,
+                                );
+                            },
                         )
-                        .on_click(move |event, window, cx| {
-                            on_select(style, event, window, cx);
-                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                        }),
-                    );
+                        .w(px(28.))
+                        .h(px(16.))
+                        .flex_none();
+                        row = row.child(
+                            Button::new(SharedString::from(format!(
+                                "{id_prefix}-line-{}",
+                                style.as_str()
+                            )))
+                            .small()
+                            .ghost()
+                            .compact()
+                            .selected(selected)
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .child(preview)
+                            .on_click(move |event, window, cx| {
+                                on_select(style, event, window, cx);
+                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                            }),
+                        );
+                    }
+                    grid = grid.child(row);
                 }
-                list
+                grid
             });
 
             let current_path = controls.current_path;
