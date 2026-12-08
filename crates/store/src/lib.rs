@@ -9,7 +9,8 @@ mod toolbar;
 pub use config::{
     AnnotationConfig, AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, CaptureConfig,
     Config, ConfigStore, GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig,
-    LineStyle, MosaicStyle, OcrConfig, PenStyle, RecordingConfig, RectStyle, StepStyle, TextStyle,
+    LineStyle, MosaicStyle, OcrConfig, PenStyle, RecordingConfig, RectStyle, StepStyle, TextFont,
+    TextStyle,
     TextWatermarkConfig, ThemePreference, WatermarkConfig, WatermarkElement, WatermarkKind,
     WatermarkPlacement,
     WatermarkPreset, WatermarkTarget, WatermarkTemplate,

@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use snapit_store::{
-    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextStyle,
+    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
+    TextStyle,
 };
 
 use super::shape::{EditStart, Handle, Handles, Shape, clamp_shift, rebuild_shifted};
@@ -270,6 +271,42 @@ impl Layer {
             }) = self.draft.as_mut()
             {
                 *slot = text_style;
+            }
+        }
+    }
+
+    pub fn text_font(&self) -> TextFont {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Text { text_font, .. }) => *text_font,
+            _ => self.defaults.text_font,
+        }
+    }
+
+    pub fn set_text_font(&mut self, text_font: TextFont) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Text {
+                text_font: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == text_font {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Text {
+                    text_font: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = text_font;
+                }
+            }
+        } else {
+            self.defaults.text_font = text_font;
+            if let Some(Shape::Text {
+                text_font: slot, ..
+            }) = self.draft.as_mut()
+            {
+                *slot = text_font;
             }
         }
     }

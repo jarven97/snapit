@@ -103,6 +103,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_text_font(
+        &mut self,
+        text_font: annotate::TextFont,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_text_font(text_font);
+        cx.notify();
+    }
+
     pub fn set_annotation_step_style(
         &mut self,
         step_style: annotate::StepStyle,

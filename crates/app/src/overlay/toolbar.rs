@@ -392,6 +392,18 @@ impl OverlayView {
                                         });
                                     })
                                 },
+                                current_text_font: self.session.read(cx).annotations().text_font(),
+                                on_select_text_font: {
+                                    let font_overlay = overlay.clone();
+                                    Box::new(move |font, _, _, cx| {
+                                        font_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_text_font(font, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
                                 current_step_style: self.session.read(cx).annotations().step_style(),
                                 on_select_step_style: {
                                     let step_overlay = overlay.clone();

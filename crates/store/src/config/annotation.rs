@@ -171,6 +171,8 @@ pub struct AnnotationConfig {
     pub text: AnnotationStyle,
     #[serde(default, deserialize_with = "deserialize_text_style")]
     pub text_style: TextStyle,
+    #[serde(default, deserialize_with = "deserialize_text_font")]
+    pub text_font: TextFont,
     #[serde(default = "default_step")]
     pub step: AnnotationStyle,
     #[serde(default, deserialize_with = "deserialize_step_style")]
@@ -303,6 +305,7 @@ impl AnnotationConfig {
         self.mosaic_style = defaults.mosaic_style;
         self.text = defaults.text;
         self.text_style = defaults.text_style;
+        self.text_font = defaults.text_font;
         self.step = defaults.step;
         self.step_style = defaults.step_style;
         self.spotlight = defaults.spotlight;
@@ -327,6 +330,7 @@ impl Default for AnnotationConfig {
             mosaic_style: MosaicStyle::default(),
             text: style(AnnotationTool::Text),
             text_style: TextStyle::default(),
+            text_font: TextFont::default(),
             step: style(AnnotationTool::Step),
             step_style: StepStyle::default(),
             spotlight: style(AnnotationTool::Spotlight),

@@ -369,6 +369,61 @@ pub(super) fn deserialize_text_style<'de, D: serde::Deserializer<'de>>(
     Ok(TextStyle::parse(&value).unwrap_or_default())
 }
 
+/// Font family preset for text annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFont {
+    /// Clean system sans-serif UI font.
+    #[default]
+    System,
+    /// Editorial serif font (Songti / Georgia / SimSun).
+    Serif,
+    /// Monospace code font (Menlo / Consolas).
+    Mono,
+    /// Friendly rounded font (Hiragino Maru / Arial Rounded / YouYuan).
+    Rounded,
+    /// Calligraphic / handwritten font (Kaiti / Bradley Hand).
+    Handwriting,
+    /// Bold display / poster font (Impact / STHeiti / SimHei).
+    Display,
+}
+
+impl TextFont {
+    pub const ALL: [Self; 6] = [
+        Self::System,
+        Self::Serif,
+        Self::Mono,
+        Self::Rounded,
+        Self::Handwriting,
+        Self::Display,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+            Self::Rounded => "rounded",
+            Self::Handwriting => "handwriting",
+            Self::Display => "display",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|font| font.as_str() == normalized)
+    }
+}
+
+pub(super) fn deserialize_text_font<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TextFont, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(TextFont::parse(&value).unwrap_or_default())
+}
+
 /// Visual style for step / sequence badge annotations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

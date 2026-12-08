@@ -282,6 +282,23 @@ impl OverlayView {
                             });
                         })
                     },
+                    current_text_font: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::TextFont::System, Layer::text_font),
+                    on_select_text_font: {
+                        let font_overlay = overlay.clone();
+                        Box::new(move |font, _, _, cx| {
+                            font_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_text_font(font, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                     current_step_style: controller
                         .read(cx)
                         .scroll_annotations()

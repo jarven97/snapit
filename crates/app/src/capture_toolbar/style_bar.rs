@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 
 use crate::annotate::{
-    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextStyle,
-    Tool,
+    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
+    TextStyle, Tool,
 };
 
 use super::toolbar_divider;
@@ -32,6 +32,7 @@ pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut
 pub type PenStyleHandler = Box<dyn Fn(PenStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type MosaicStyleHandler = Box<dyn Fn(MosaicStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type TextStyleHandler = Box<dyn Fn(TextStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type TextFontHandler = Box<dyn Fn(TextFont, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type StepStyleHandler = Box<dyn Fn(StepStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ResetStepHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
@@ -49,6 +50,8 @@ pub struct ArrowStyleControls {
     pub on_select_mosaic_style: MosaicStyleHandler,
     pub current_text_style: TextStyle,
     pub on_select_text_style: TextStyleHandler,
+    pub current_text_font: TextFont,
+    pub on_select_text_font: TextFontHandler,
     pub current_step_style: StepStyle,
     pub on_select_step_style: StepStyleHandler,
     pub on_reset_step: Option<ResetStepHandler>,
@@ -124,6 +127,88 @@ pub(super) fn text_style_label(style: TextStyle) -> String {
         TextStyle::Outlined => "overlay.text.style.outlined",
     };
     t!(key).to_string()
+}
+
+pub(super) fn text_font_label(font: TextFont) -> String {
+    let key = match font {
+        TextFont::System => "overlay.text.font.system",
+        TextFont::Serif => "overlay.text.font.serif",
+        TextFont::Mono => "overlay.text.font.mono",
+        TextFont::Rounded => "overlay.text.font.rounded",
+        TextFont::Handwriting => "overlay.text.font.handwriting",
+        TextFont::Display => "overlay.text.font.display",
+    };
+    t!(key).to_string()
+}
+
+fn text_font_popover(
+    id_prefix: &'static str,
+    current: TextFont,
+    icon_color: Rgba,
+    on_select: TextFontHandler,
+) -> Popover {
+    let on_select = Rc::new(on_select);
+    let current_label = text_font_label(current);
+    let trigger_preview = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            annotate::paint_text_font_preview(window, cx, bounds, current, icon_color)
+        },
+    )
+    .w(px(20.))
+    .h(px(14.));
+    let trigger = Button::new(SharedString::from(format!("{id_prefix}-text-font-btn")))
+        .small()
+        .ghost()
+        .compact()
+        .dropdown_caret(true)
+        .tooltip(current_label.clone())
+        .accessibility_label(current_label)
+        .child(trigger_preview);
+
+    Popover::new(SharedString::from(format!("{id_prefix}-text-font-popover")))
+        .p_1()
+        .trigger(trigger)
+        .content(move |_, _, cx| {
+            let popover_entity = cx.entity().clone();
+            let item_color = cx.theme().popover_foreground.to_rgb();
+            let mut list = v_flex()
+                .gap_0p5()
+                .min_w(px(116.))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            for &font_preset in &TextFont::ALL {
+                let on_select = on_select.clone();
+                let popover_entity = popover_entity.clone();
+                let label = text_font_label(font_preset);
+                let preview = canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        annotate::paint_text_font_preview(window, cx, bounds, font_preset, item_color)
+                    },
+                )
+                .w(px(22.))
+                .h(px(16.))
+                .flex_none();
+                list = list.child(
+                    Button::new(SharedString::from(format!(
+                        "{id_prefix}-text-font-{}",
+                        font_preset.as_str()
+                    )))
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .selected(current == font_preset)
+                    .child(h_flex().items_center().gap_2().child(preview).child(label))
+                    .on_click(move |event, window, cx| {
+                        on_select(font_preset, event, window, cx);
+                        popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                    }),
+                );
+            }
+            list
+        })
 }
 
 pub(super) fn step_style_label(style: StepStyle) -> String {
@@ -367,6 +452,12 @@ pub fn render_annotation_style_bar(
                 annotate::paint_text_style_preview,
                 controls.on_select_text_style,
             );
+            let text_font_picker = text_font_popover(
+                id_prefix,
+                controls.current_text_font,
+                icon_color,
+                controls.on_select_text_font,
+            );
             let step_popover = style_grid_popover(
                 id_prefix,
                 "step",
@@ -421,7 +512,9 @@ pub fn render_annotation_style_bar(
                 .when(show_line_style, |this| this.child(line_popover))
                 .when(show_pen_style, |this| this.child(pen_popover))
                 .when(show_mosaic_style, |this| this.child(mosaic_popover))
-                .when(show_text_style, |this| this.child(text_popover))
+                .when(show_text_style, |this| {
+                    this.child(text_popover).child(text_font_picker)
+                })
                 .when(show_step_style, |this| {
                     this.child(step_popover)
                         .when_some(reset_step_btn, |this, btn| this.child(btn))

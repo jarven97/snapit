@@ -253,6 +253,7 @@ fn size_changes_text_and_step_in_the_baked_bitmap() {
                 at: [2.0, 2.0],
                 text: "8".into(),
                 text_style: TextStyle::Plain,
+                text_font: TextFont::System,
                 style,
             }],
             1.0,
@@ -278,6 +279,7 @@ fn only_irregular_shapes_keep_the_selection_outline() {
         at: [0.0, 0.0],
         text: "hi".into(),
         text_style: TextStyle::Plain,
+        text_font: TextFont::System,
         style,
     }));
     // These show their own silhouette or their grab handles instead.

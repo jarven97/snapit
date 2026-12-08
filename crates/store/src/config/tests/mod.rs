@@ -191,6 +191,16 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     let unknown_text = Config::from_toml("[annotations]\ntext_style = \"neon\"\n").unwrap();
     assert_eq!(unknown_text.annotations.text_style, TextStyle::Plain);
 
+    for font in TextFont::ALL {
+        let mut config = Config::default();
+        config.annotations.text_font = font;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.text_font, font);
+    }
+    let unknown_font = Config::from_toml("[annotations]\ntext_font = \"comic_magic\"\n").unwrap();
+    assert_eq!(unknown_font.annotations.text_font, TextFont::System);
+
     for style in StepStyle::ALL {
         let mut config = Config::default();
         config.annotations.step_style = style;

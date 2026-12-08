@@ -1,19 +1,22 @@
 //! Fontdue text and step-badge digit rasterization onto tiny-skia pixmaps.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use snapit_store::TextStyle;
+use snapit_store::{TextFont, TextStyle};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use super::DIGITS;
 use super::raster::rgba;
 use super::text::{TEXT_LINE_HEIGHT_FACTOR, contrast_rgb};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_text_styled(
     pixmap: &mut Pixmap,
     at: [f32; 2],
     text: &str,
     text_style: TextStyle,
+    text_font: TextFont,
     scale: f32,
     font_size: f32,
     color_rgb: u32,
@@ -24,6 +27,7 @@ pub(super) fn draw_text_styled(
     let size = (font_size * scale).max(8.0);
     let line_height = size * TEXT_LINE_HEIGHT_FACTOR;
     let lines: Vec<&str> = text.split('\n').collect();
+    let fonts = fonts_for_preset(text_font);
     let (pad_x, pad_y) = if text_style == TextStyle::Pill {
         ((size * 0.45).max(6.0 * scale), (size * 0.22).max(3.0 * scale))
     } else {
@@ -35,7 +39,7 @@ pub(super) fn draw_text_styled(
     if text_style == TextStyle::Pill {
         let max_w = lines
             .iter()
-            .map(|l| measure_line_width(l, size))
+            .map(|l| measure_line_width_with_fonts(l, size, &fonts))
             .fold(0.0_f32, f32::max)
             .max(size * 0.6);
         let pill_w = max_w + pad_x * 2.0;
@@ -49,7 +53,7 @@ pub(super) fn draw_text_styled(
     } else {
         rgba(color_rgb)
     };
-    let bold = matches!(text_style, TextStyle::Bold | TextStyle::Outlined);
+    let bold = matches!(text_style, TextStyle::Bold | TextStyle::Outlined) || text_font == TextFont::Display;
     let bold_dx = (size * 0.045).clamp(1.0, 2.5);
     let outline_d = (size * 0.065).clamp(1.0, 3.0);
     let halo = rgba(contrast_rgb(color_rgb));
@@ -71,21 +75,29 @@ pub(super) fn draw_text_styled(
                 (-outline_d, outline_d),
                 (outline_d, outline_d),
             ] {
-                draw_label(pixmap, lx + ox, ly + oy, line, size, halo, false);
+                stamp_font_chain(pixmap, &fonts, [lx + ox, ly + oy], line, size, halo, false);
             }
         }
-        draw_label(pixmap, lx, ly, line, size, fg, false);
+        stamp_font_chain(pixmap, &fonts, [lx, ly], line, size, fg, false);
         if bold {
-            draw_label(pixmap, lx + bold_dx, ly, line, size, fg, false);
+            stamp_font_chain(pixmap, &fonts, [lx + bold_dx, ly], line, size, fg, false);
         }
     }
 }
 
 pub(super) fn measure_line_width(text: &str, size: f32) -> f32 {
-    if let Some(font) = annotation_font() {
+    measure_line_width_with_fonts(text, size, &fonts_for_preset(TextFont::System))
+}
+
+fn measure_line_width_with_fonts(text: &str, size: f32, fonts: &[Arc<fontdue::Font>]) -> f32 {
+    if !fonts.is_empty() {
         return text
             .chars()
-            .map(|ch| font.metrics(ch, size).advance_width)
+            .map(|ch| {
+                font_for_char(fonts, ch)
+                    .map(|f| f.metrics(ch, size).advance_width)
+                    .unwrap_or(size * 0.6)
+            })
             .sum();
     }
     text.chars()
@@ -133,8 +145,9 @@ pub(super) fn draw_label(
     color: [u8; 4],
     center: bool,
 ) {
-    if let Some(font) = annotation_font() {
-        stamp_fontdue(pixmap, font, [x, y], text, size, color, center);
+    let fonts = fonts_for_preset(TextFont::System);
+    if !fonts.is_empty() {
+        stamp_font_chain(pixmap, &fonts, [x, y], text, size, color, center);
         return;
     }
     if text.chars().all(|c| c.is_ascii_digit()) {
@@ -142,19 +155,33 @@ pub(super) fn draw_label(
     }
 }
 
-fn stamp_fontdue(
+fn font_for_char(fonts: &[Arc<fontdue::Font>], ch: char) -> Option<&fontdue::Font> {
+    fonts
+        .iter()
+        .find(|font| font.has_glyph(ch))
+        .or_else(|| fonts.first())
+        .map(|f| f.as_ref())
+}
+
+fn stamp_font_chain(
     pixmap: &mut Pixmap,
-    font: &fontdue::Font,
+    fonts: &[Arc<fontdue::Font>],
     at: [f32; 2],
     text: &str,
     size: f32,
     color: [u8; 4],
     center: bool,
 ) {
+    if fonts.is_empty() {
+        return;
+    }
     if !center {
         let mut x = at[0];
         let baseline = at[1];
         for ch in text.chars() {
+            let Some(font) = font_for_char(fonts, ch) else {
+                continue;
+            };
             let (metrics, bitmap) = font.rasterize(ch, size);
             let gx = x + metrics.xmin as f32;
             let gy = baseline - metrics.height as f32 - metrics.ymin as f32;
@@ -179,6 +206,9 @@ fn stamp_fontdue(
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
     for ch in text.chars() {
+        let Some(font) = font_for_char(fonts, ch) else {
+            continue;
+        };
         let (metrics, bitmap) = font.rasterize(ch, size);
         if metrics.width > 0 && metrics.height > 0 {
             let gx_min = pen_x + metrics.xmin as f32;
@@ -330,31 +360,120 @@ fn blend_over(dest: &mut [u8], src: [u8; 4], cover: u8) {
 }
 
 
-fn annotation_font() -> Option<&'static fontdue::Font> {
-    static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    FONT.get_or_init(load_font).as_ref()
+type FontCache = HashMap<&'static str, Option<Arc<fontdue::Font>>>;
+
+fn load_font_cached(path: &'static str) -> Option<Arc<fontdue::Font>> {
+    static CACHE: OnceLock<Mutex<FontCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(path)
+    {
+        return entry.clone();
+    }
+    let loaded = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok())
+        .map(Arc::new);
+    if let Ok(mut guard) = cache.lock() {
+        guard.entry(path).or_insert_with(|| loaded.clone());
+    }
+    loaded
 }
 
-fn load_font() -> Option<fontdue::Font> {
-    const CANDIDATES: &[&str] = &[
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        r"C:\Windows\Fonts\arialuni.ttf",
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\arial.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ];
-    for path in CANDIDATES {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        if let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) {
-            return Some(font);
+fn font_paths_for(preset: TextFont) -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    match preset {
+        TextFont::System => &[
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ],
+        TextFont::Serif => &[
+            "/System/Library/Fonts/Supplemental/Songti.ttc",
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "/System/Library/Fonts/NewYork.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+        ],
+        TextFont::Mono => &[
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+        ],
+        TextFont::Rounded => &[
+            "/System/Library/Fonts/ヒラギノ丸ゴ ProN W4.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+        ],
+        TextFont::Handwriting => &[
+            "/System/Library/Fonts/Supplemental/Kaiti.ttc",
+            "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+        ],
+        TextFont::Display => &[
+            "/System/Library/Fonts/Supplemental/Impact.ttf",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+        ],
+    }
+    #[cfg(target_os = "windows")]
+    match preset {
+        TextFont::System => &[
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ],
+        TextFont::Serif => &[
+            r"C:\Windows\Fonts\simsun.ttc",
+            r"C:\Windows\Fonts\georgia.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+        ],
+        TextFont::Mono => &[
+            r"C:\Windows\Fonts\consola.ttf",
+            r"C:\Windows\Fonts\cour.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+        ],
+        TextFont::Rounded => &[
+            r"C:\Windows\Fonts\simyou.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+        ],
+        TextFont::Handwriting => &[
+            r"C:\Windows\Fonts\simkai.ttf",
+            r"C:\Windows\Fonts\comic.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+        ],
+        TextFont::Display => &[
+            r"C:\Windows\Fonts\impact.ttf",
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+        ],
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    match preset {
+        TextFont::Mono => &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        ],
+        TextFont::Serif | TextFont::Handwriting => &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        ],
+        _ => &[
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    }
+}
+
+fn fonts_for_preset(preset: TextFont) -> Vec<Arc<fontdue::Font>> {
+    let mut chain = Vec::new();
+    for &path in font_paths_for(preset) {
+        if let Some(font) = load_font_cached(path)
+            && !chain.iter().any(|existing| Arc::ptr_eq(existing, &font))
+        {
+            chain.push(font);
         }
     }
-    None
+    chain
 }
 

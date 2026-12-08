@@ -313,8 +313,8 @@ fn vector_pixel_bounds(shapes: &[Shape], scale: f32, width: u32, height: u32) ->
             Shape::Text {
                 at,
                 text,
-                text_style: _,
                 style,
+                ..
             } => {
                 let font_px = (style.size * scale).max(8.0);
                 let lines = text.split('\n').count().max(1) as f32;
@@ -415,8 +415,18 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             at,
             text,
             text_style,
+            text_font,
             style,
-        } => draw_text_styled(layer, *at, text, *text_style, scale, style.size, style.color),
+        } => draw_text_styled(
+            layer,
+            *at,
+            text,
+            *text_style,
+            *text_font,
+            scale,
+            style.size,
+            style.color,
+        ),
         Shape::Step {
             at,
             number,

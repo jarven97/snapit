@@ -604,6 +604,17 @@ impl ImageEditorView {
                                     });
                                 })
                             },
+                            current_text_font: self.annotations.text_font(),
+                            on_select_text_font: {
+                                let font_view = arrow_view.clone();
+                                Box::new(move |font, _, _, cx| {
+                                    font_view.update(cx, |this, cx| {
+                                        this.annotations.set_text_font(font);
+                                        this.persist_defaults(cx);
+                                        cx.notify();
+                                    });
+                                })
+                            },
                             current_step_style: self.annotations.step_style(),
                             on_select_step_style: {
                                 let step_view = arrow_view.clone();
