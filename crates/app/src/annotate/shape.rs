@@ -2,7 +2,7 @@
 
 use snapit_store::{
     AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle,
-    RectStyle,
+    RectStyle, TextStyle,
 };
 
 use super::arrow::*;
@@ -13,6 +13,7 @@ pub use super::handles::{EditStart, Handle, Handles};
 use super::line::{line_bounds_extra, line_hits};
 use super::mosaic_blur::mosaic_brush_radius;
 use super::rect::rect_hits;
+use super::text::text_extents;
 use super::{HIT_SLACK, MIN_SPAN};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,6 +139,7 @@ pub enum Shape {
     Text {
         at: [f32; 2],
         text: String,
+        text_style: TextStyle,
         style: Style,
     },
     Step {
@@ -273,17 +275,14 @@ impl Shape {
                 }
             }
             Self::Pen { points, .. } => points_aabb(points),
-            Self::Text { at, text, style } => {
-                let ems: f32 = text
-                    .chars()
-                    .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
-                    .sum();
-                (
-                    at[0],
-                    at[1],
-                    (ems * style.size).max(style.size),
-                    style.size * 1.3,
-                )
+            Self::Text {
+                at,
+                text,
+                text_style,
+                style,
+            } => {
+                let (w, h) = text_extents(text, *text_style, style.size);
+                (at[0], at[1], w, h)
             }
             Self::Step { at, style, .. } => (
                 at[0] - style.size,
@@ -435,19 +434,14 @@ impl Shape {
                 let pad = pen_stroke_width(*pen_style, style.size) / 2.0 + 4.0;
                 (x0 - pad, y0 - pad, x1 - x0 + pad * 2.0, y1 - y0 + pad * 2.0)
             }
-            Self::Text { at, text, style } => {
-                // Full-width (CJK) glyphs take about one em, ASCII about 0.6.
-                let ems: f32 = text
-                    .chars()
-                    .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
-                    .sum();
-                let width = ems * style.size;
-                (
-                    at[0] - 4.0,
-                    at[1] - 4.0,
-                    width.max(style.size) + 8.0,
-                    style.size * 1.3 + 8.0,
-                )
+            Self::Text {
+                at,
+                text,
+                text_style,
+                style,
+            } => {
+                let (w, h) = text_extents(text, *text_style, style.size);
+                (at[0] - 4.0, at[1] - 4.0, w + 8.0, h + 8.0)
             }
             Self::Step { at, style, .. } => {
                 let r = style.size;

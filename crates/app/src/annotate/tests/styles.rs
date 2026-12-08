@@ -50,3 +50,42 @@ fn mosaic_blur_and_brush_styles_bake_distinct_regions() {
         assert!(changed > 40, "{style:?} should modify pixels along stroke");
     }
 }
+
+#[test]
+fn multiline_and_styled_text_bakes_every_variant() {
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Text);
+    layer.set_text_style(TextStyle::Pill);
+    layer.pointer_down(12.0, 12.0);
+    layer.insert_text("Line 1");
+    layer.insert_newline();
+    layer.insert_text("Line 2");
+    layer.commit();
+    let Shape::Text {
+        text, text_style, ..
+    } = &layer.committed()[0]
+    else {
+        panic!("expected Text");
+    };
+    assert_eq!(text, "Line 1\nLine 2");
+    assert_eq!(*text_style, TextStyle::Pill);
+
+    for style in TextStyle::ALL {
+        let mut img = solid(160, 90, [0, 0, 0, 255]);
+        bake(
+            &mut img,
+            &[Shape::Text {
+                at: [10.0, 10.0],
+                text: "Hi\nThere".into(),
+                text_style: style,
+                style: Style {
+                    color: 0xEF4444,
+                    size: 18.0,
+                },
+            }],
+            1.0,
+        );
+        let painted = img.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+        assert!(painted > 60, "{style:?} should paint visible pixels");
+    }
+}

@@ -346,6 +346,48 @@ fn deserialize_mosaic_style<'de, D: serde::Deserializer<'de>>(
     Ok(MosaicStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual style for text annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextStyle {
+    /// Clean plain text.
+    #[default]
+    Plain,
+    /// Bold text.
+    Bold,
+    /// Rounded colored pill background with contrasting text.
+    Pill,
+    /// Bold text with a crisp contrasting outline.
+    Outlined,
+}
+
+impl TextStyle {
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Bold, Self::Pill, Self::Outlined];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Bold => "bold",
+            Self::Pill => "pill",
+            Self::Outlined => "outlined",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_text_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TextStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(TextStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -474,6 +516,8 @@ pub struct AnnotationConfig {
     pub mosaic_style: MosaicStyle,
     #[serde(default = "default_text")]
     pub text: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_text_style")]
+    pub text_style: TextStyle,
     #[serde(default = "default_step")]
     pub step: AnnotationStyle,
     /// Display order of annotation tools across screenshot, scroll-capture, and editor toolbars.
@@ -595,6 +639,7 @@ impl AnnotationConfig {
         self.mosaic = defaults.mosaic;
         self.mosaic_style = defaults.mosaic_style;
         self.text = defaults.text;
+        self.text_style = defaults.text_style;
         self.step = defaults.step;
     }
 }
@@ -615,6 +660,7 @@ impl Default for AnnotationConfig {
             mosaic: style(AnnotationTool::Mosaic),
             mosaic_style: MosaicStyle::default(),
             text: style(AnnotationTool::Text),
+            text_style: TextStyle::default(),
             step: style(AnnotationTool::Step),
             toolbar_order: default_toolbar_order(),
             toolbar_hidden: Vec::new(),

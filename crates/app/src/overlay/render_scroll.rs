@@ -265,6 +265,23 @@ impl OverlayView {
                             });
                         })
                     },
+                    current_text_style: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::TextStyle::Plain, Layer::text_style),
+                    on_select_text_style: {
+                        let text_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            text_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_text_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                     current_path: controller
                         .read(cx)
                         .scroll_annotations()

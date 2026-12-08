@@ -557,6 +557,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_text_style(
+        &mut self,
+        text_style: crate::annotate::TextStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_text_style(text_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_path(
         &mut self,
         arrow_path: crate::annotate::ArrowPath,
@@ -598,6 +610,13 @@ impl Controller {
     pub fn backspace_scroll_annotation(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = self.scroll.as_mut() {
             active.annotations.backspace();
+            cx.notify();
+        }
+    }
+
+    pub fn newline_scroll_annotation(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.scroll.as_mut() {
+            active.annotations.insert_newline();
             cx.notify();
         }
     }

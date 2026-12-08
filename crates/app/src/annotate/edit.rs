@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use snapit_store::{ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle};
+use snapit_store::{ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, TextStyle};
 
 use super::shape::{EditStart, Handle, Handles, Shape, Style, clamp_shift, rebuild_shifted};
 use super::{HISTORY_LIMIT, Layer, ShapeShift};
@@ -232,6 +232,42 @@ impl Layer {
             }) = self.draft.as_mut()
             {
                 *slot = mosaic_style;
+            }
+        }
+    }
+
+    pub fn text_style(&self) -> TextStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Text { text_style, .. }) => *text_style,
+            _ => self.defaults.text_style,
+        }
+    }
+
+    pub fn set_text_style(&mut self, text_style: TextStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Text {
+                text_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == text_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Text {
+                    text_style: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = text_style;
+                }
+            }
+        } else {
+            self.defaults.text_style = text_style;
+            if let Some(Shape::Text {
+                text_style: slot, ..
+            }) = self.draft.as_mut()
+            {
+                *slot = text_style;
             }
         }
     }
@@ -612,6 +648,16 @@ impl Layer {
         }
         if let Some(Shape::Text { text: buffer, .. }) = self.draft.as_mut() {
             buffer.push_str(text);
+            self.marked = None;
+        }
+    }
+
+    pub fn insert_newline(&mut self) {
+        if !self.typing {
+            return;
+        }
+        if let Some(Shape::Text { text: buffer, .. }) = self.draft.as_mut() {
+            buffer.push('\n');
             self.marked = None;
         }
     }

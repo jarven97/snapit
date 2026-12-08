@@ -525,6 +525,12 @@ impl SettingsView {
                                                         config.annotations.mosaic_style = style;
                                                     });
                                                 }),
+                                                current_text_style: annotations.text_style,
+                                                on_select_text_style: Box::new(move |style, _, _, cx| {
+                                                    AppSettings::update(cx, |config| {
+                                                        config.annotations.text_style = style;
+                                                    });
+                                                }),
                                                 current_path: annotations.arrow_path,
                                                 on_select_path: Box::new(move |path, _, _, cx| {
                                                     AppSettings::update(cx, |config| {
