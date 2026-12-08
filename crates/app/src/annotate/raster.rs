@@ -287,7 +287,20 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
         ),
         // A straight line is a two-point pen stroke: same round caps and
         // width handling in both the baked and the live renderers.
-        Shape::Line { from, to, style } => stroke_pen(layer, &[*from, *to], scale, *style),
+        Shape::Line {
+            from,
+            to,
+            bends,
+            arrow_path,
+            style,
+        } => {
+            if bends.is_empty() {
+                stroke_pen(layer, &[*from, *to], scale, *style);
+            } else {
+                let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
+                stroke_pen(layer, &spine, scale, *style);
+            }
+        }
         Shape::Pen { points, style } => stroke_pen(layer, points, scale, *style),
         Shape::Text { at, text, style } => {
             draw_text(layer, *at, text, scale, style.size, rgba(style.color))

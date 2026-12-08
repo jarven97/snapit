@@ -183,6 +183,8 @@ pub enum Shape {
     Line {
         from: [f32; 2],
         to: [f32; 2],
+        bends: Vec<[f32; 2]>,
+        arrow_path: ArrowPath,
         style: Style,
     },
     Pen {
@@ -219,6 +221,13 @@ impl Shape {
                 bends,
                 arrow_path,
                 ..
+            }
+            | Self::Line {
+                from,
+                to,
+                bends,
+                arrow_path,
+                ..
             } => {
                 if bends.is_empty() {
                     length(*from, *to) >= MIN_SPAN * 2.0
@@ -227,7 +236,6 @@ impl Shape {
                         >= MIN_SPAN * 2.0
                 }
             }
-            Self::Line { from, to, .. } => length(*from, *to) >= MIN_SPAN * 2.0,
             Self::Pen { points, .. } => !points.is_empty(),
             Self::Text { text, .. } => !text.is_empty(),
             Self::Step { .. } => true,
@@ -274,10 +282,15 @@ impl Shape {
     /// shape inside the captured region.
     pub(crate) fn extents(&self) -> (f32, f32, f32, f32) {
         match self {
-            Self::Rect { from, to, .. }
-            | Self::Line { from, to, .. }
-            | Self::Mosaic { from, to, .. } => aabb(*from, *to),
+            Self::Rect { from, to, .. } | Self::Mosaic { from, to, .. } => aabb(*from, *to),
             Self::Arrow {
+                from,
+                to,
+                bends,
+                arrow_path,
+                ..
+            }
+            | Self::Line {
                 from,
                 to,
                 bends,
@@ -315,15 +328,16 @@ impl Shape {
 
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
         match self {
-            Self::Rect { from, to, .. }
-            | Self::Line { from, to, .. }
-            | Self::Mosaic { from, to, .. } => {
+            Self::Rect { from, to, .. } | Self::Mosaic { from, to, .. } => {
                 from[0] += dx;
                 from[1] += dy;
                 to[0] += dx;
                 to[1] += dy;
             }
             Self::Arrow {
+                from, to, bends, ..
+            }
+            | Self::Line {
                 from, to, bends, ..
             } => {
                 from[0] += dx;
@@ -374,6 +388,9 @@ impl Shape {
             }
             Self::Arrow {
                 from, to, bends, ..
+            }
+            | Self::Line {
+                from, to, bends, ..
             } => {
                 handles.push(Handle::Start, *from);
                 if bends.is_empty() {
@@ -386,10 +403,6 @@ impl Shape {
                         handles.push(Handle::Bend(ix), *pt);
                     }
                 }
-                handles.push(Handle::End, *to);
-            }
-            Self::Line { from, to, .. } => {
-                handles.push(Handle::Start, *from);
                 handles.push(Handle::End, *to);
             }
             _ => {}
@@ -449,6 +462,9 @@ impl Shape {
             }
             Self::Arrow {
                 from, to, bends, ..
+            }
+            | Self::Line {
+                from, to, bends, ..
             } => match handle {
                 Handle::Start => *from = [x, y],
                 Handle::End => *to = [x, y],
@@ -470,11 +486,6 @@ impl Shape {
                 }
                 _ => {}
             },
-            Self::Line { from, to, .. } => match handle {
-                Handle::Start => *from = [x, y],
-                Handle::End => *to = [x, y],
-                _ => {}
-            },
             _ => {}
         }
     }
@@ -485,11 +496,23 @@ impl Shape {
             Self::Rect {
                 from, to, style, ..
             }
-            | Self::Line {
-                from, to, style, ..
-            }
             | Self::Mosaic { from, to, style } => {
                 let (x, y, w, h) = aabb(*from, *to);
+                let pad = style.size.max(4.0) / 2.0 + 4.0;
+                (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
+            }
+            Self::Line {
+                from,
+                to,
+                bends,
+                arrow_path,
+                style,
+            } => {
+                let (x, y, w, h) = if bends.is_empty() {
+                    aabb(*from, *to)
+                } else {
+                    points_aabb(&arrow_spine_points(*from, bends, *to, *arrow_path))
+                };
                 let pad = style.size.max(4.0) / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
@@ -639,8 +662,22 @@ impl Shape {
                     }
                 }
             }
-            Self::Line { from, to, style } => {
-                point_to_segment(x, y, *from, *to) <= style.size / 2.0 + HIT_SLACK
+            Self::Line {
+                from,
+                to,
+                bends,
+                arrow_path,
+                style,
+            } => {
+                let slack = style.size / 2.0 + HIT_SLACK;
+                if bends.is_empty() {
+                    point_to_segment(x, y, *from, *to) <= slack
+                } else {
+                    let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
+                    spine
+                        .windows(2)
+                        .any(|pair| point_to_segment(x, y, pair[0], pair[1]) <= slack)
+                }
             }
             Self::Pen { points, style } => {
                 let slack = style.size / 2.0 + HIT_SLACK;

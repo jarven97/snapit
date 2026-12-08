@@ -79,7 +79,8 @@ pub fn render_annotation_style_bar(
         );
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
-    let arrow_controls = (active_tool == Tool::Arrow)
+    let show_arrow_style = active_tool == Tool::Arrow;
+    let arrow_controls = matches!(active_tool, Tool::Arrow | Tool::Line)
         .then_some(arrow_controls)
         .flatten();
     let icon_color = theme.popover_foreground.to_rgb();
@@ -215,7 +216,7 @@ pub fn render_annotation_style_bar(
             .on_click(move |event, window, cx| on_select_path(next_path, event, window, cx));
 
             this.child(toolbar_divider(theme))
-                .child(arrow_popover)
+                .when(show_arrow_style, |this| this.child(arrow_popover))
                 .child(path_button)
         })
         .when_some(on_delete, |this, on_delete| {

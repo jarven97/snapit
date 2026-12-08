@@ -5,6 +5,7 @@ use gpui_kit::{
     UnderlineStyle, Window, fill, font, point, px, rgb, size,
 };
 
+use super::arrow::arrow_spine_points;
 use super::paint_arrow::paint_gpui_arrow;
 use super::mosaic::*;
 use super::{HANDLE_SIZE, Layer, Shape, Style, aabb, utf16_range_to_byte};
@@ -125,14 +126,34 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     );
                 }
             }
-            Shape::Line { from, to, style } => paint_gpui_pen(
-                window,
-                origin,
-                &[*from, *to],
-                zoom,
-                px(style.size * zoom),
-                rgb(style.color),
-            ),
+            Shape::Line {
+                from,
+                to,
+                bends,
+                arrow_path,
+                style,
+            } => {
+                if bends.is_empty() {
+                    paint_gpui_pen(
+                        window,
+                        origin,
+                        &[*from, *to],
+                        zoom,
+                        px(style.size * zoom),
+                        rgb(style.color),
+                    );
+                } else {
+                    let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
+                    paint_gpui_pen(
+                        window,
+                        origin,
+                        &spine,
+                        zoom,
+                        px(style.size * zoom),
+                        rgb(style.color),
+                    );
+                }
+            }
             Shape::Pen { points, style } => paint_gpui_pen(
                 window,
                 origin,
@@ -237,7 +258,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
     }
     // While placing a multi-bend arrow, show placed anchor waypoints clearly.
     if layer.is_drawing_multi_arrow()
-        && let Some(Shape::Arrow { from, bends, .. }) = layer.draft.as_ref()
+        && let Some(Shape::Arrow { from, bends, .. } | Shape::Line { from, bends, .. }) = layer.draft.as_ref()
     {
         for at in std::iter::once(from).chain(bends.iter()) {
             if at[0] < clip[0] || at[0] > clip[2] || at[1] < clip[1] || at[1] > clip[3] {

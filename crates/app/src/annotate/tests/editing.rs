@@ -299,6 +299,8 @@ fn only_irregular_shapes_keep_the_selection_outline() {
     assert!(!outlined(Shape::Line {
         from: [0.0, 0.0],
         to: [40.0, 0.0],
+        bends: Vec::new(),
+        arrow_path: ArrowPath::Curve,
         style,
     }));
     assert!(!outlined(Shape::Step {
@@ -357,7 +359,9 @@ fn line_click_without_drag_is_discarded_and_lines_move_with_the_selection() {
     layer.set_tool(Tool::Line);
     layer.pointer_down(5.0, 5.0);
     layer.pointer_up();
+    assert!(layer.is_drawing_multi_arrow());
     assert!(layer.committed().is_empty(), "a click must not leave a dot");
+    layer.cancel_draft();
 
     layer.pointer_down(4.0, 10.0);
     layer.pointer_move(40.0, 10.0);
@@ -380,20 +384,21 @@ fn dragging_a_picked_line_moves_it_and_stays_inside_the_capture() {
     let mut layer = Layer::default();
     layer.set_tool(Tool::Line);
     layer.pointer_down(10.0, 10.0);
-    layer.pointer_move(30.0, 10.0);
+    layer.pointer_move(50.0, 10.0);
     layer.pointer_up();
 
+    // Grab away from endpoints (10, 50) and midpoint handle (30).
     assert!(layer.select_at(20.0, 10.0));
     assert_eq!(layer.begin_edit(20.0, 10.0), EditStart::Shape);
-    // 40 wide viewport, line is 20 wide and starts at 10: at most +10.
-    layer.drag_edit(75.0, 18.0, [40.0, 40.0]);
+    // 60 wide viewport, line is 40 wide and starts at 10: at most +10.
+    layer.drag_edit(75.0, 18.0, [60.0, 40.0]);
     assert!(layer.end_edit());
 
     let Shape::Line { from, to, .. } = &layer.committed()[0] else {
         panic!("line tool must produce a Line shape");
     };
     assert_eq!(*from, [20.0, 18.0]);
-    assert_eq!(*to, [40.0, 18.0]);
+    assert_eq!(*to, [60.0, 18.0]);
 }
 
 #[test]
@@ -537,7 +542,7 @@ fn undo_reverts_a_move_and_a_text_edit() {
     let mut layer = Layer::default();
     layer.set_tool(Tool::Line);
     layer.pointer_down(10.0, 10.0);
-    layer.pointer_move(30.0, 10.0);
+    layer.pointer_move(50.0, 10.0);
     layer.pointer_up();
 
     layer.select_at(20.0, 10.0);
@@ -545,10 +550,10 @@ fn undo_reverts_a_move_and_a_text_edit() {
     layer.drag_edit(25.0, 15.0, [80.0, 80.0]);
     layer.end_edit();
     let moved = layer.committed()[0].extents();
-    assert_eq!(moved, (15.0, 15.0, 20.0, 0.0));
+    assert_eq!(moved, (15.0, 15.0, 40.0, 0.0));
 
     layer.undo();
-    assert_eq!(layer.committed()[0].extents(), (10.0, 10.0, 20.0, 0.0));
+    assert_eq!(layer.committed()[0].extents(), (10.0, 10.0, 40.0, 0.0));
 
     layer.set_tool(Tool::Text);
     layer.pointer_down(40.0, 40.0);
@@ -570,7 +575,7 @@ fn upward_translation_also_moves_undo_history_and_drafts() {
     let mut layer = Layer::default();
     layer.set_tool(Tool::Line);
     layer.pointer_down(10.0, 10.0);
-    layer.pointer_move(30.0, 10.0);
+    layer.pointer_move(50.0, 10.0);
     layer.pointer_up();
     layer.select_at(20.0, 10.0);
     layer.begin_edit(20.0, 10.0);
@@ -578,9 +583,9 @@ fn upward_translation_also_moves_undo_history_and_drafts() {
     layer.end_edit();
 
     layer.translate(0.0, 100.0);
-    assert_eq!(layer.committed()[0].extents(), (15.0, 120.0, 20.0, 0.0));
+    assert_eq!(layer.committed()[0].extents(), (15.0, 120.0, 40.0, 0.0));
     layer.undo();
-    assert_eq!(layer.committed()[0].extents(), (10.0, 110.0, 20.0, 0.0));
+    assert_eq!(layer.committed()[0].extents(), (10.0, 110.0, 40.0, 0.0));
 
     layer.set_tool(Tool::Text);
     layer.pointer_down(40.0, 40.0);
