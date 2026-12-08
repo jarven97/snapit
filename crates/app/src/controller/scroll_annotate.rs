@@ -545,6 +545,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_mosaic_style(
+        &mut self,
+        mosaic_style: crate::annotate::MosaicStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_mosaic_style(mosaic_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_path(
         &mut self,
         arrow_path: crate::annotate::ArrowPath,

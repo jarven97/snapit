@@ -1,6 +1,7 @@
 mod arrows;
 mod baking;
 mod editing;
+mod styles;
 
 use super::*;
 use super::mosaic::*;

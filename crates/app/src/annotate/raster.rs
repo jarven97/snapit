@@ -10,11 +10,11 @@ use tiny_skia::{
 
 use super::arrow::*;
 use super::line::stroke_line;
-use super::mosaic::{pixelate, pixelate_hdr};
+use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
 use super::raster_text::{draw_label, draw_text};
-use super::{Shape, Style, WHITE, scaled_aabb};
+use super::{Shape, Style, WHITE};
 
 /// Rasterize committed shapes onto a cropped RGBA bitmap using a tight
 /// dirty-rect overlay so large canvases do not clone or scan untouched pixels.
@@ -31,7 +31,14 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
     let mut layer = bounds.and_then(|rect| Pixmap::new(rect.width, rect.height));
     let mut has_vector = false;
     for shape in shapes {
-        if let Shape::Mosaic { from, to, style } = shape {
+        if let Shape::Mosaic {
+            from,
+            to,
+            points,
+            mosaic_style,
+            style,
+        } = shape
+        {
             if has_vector
                 && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
             {
@@ -39,9 +46,17 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
                 layer.fill(tiny_skia::Color::TRANSPARENT);
                 has_vector = false;
             }
-            let (x, y, w, h) = scaled_aabb(*from, *to, scale);
-            let block = (style.size * scale).round().max(2.0) as u32;
-            pixelate(image.as_mut(), width, height, (x, y, w, h), block);
+            apply_mosaic_rgba(
+                image.as_mut(),
+                width,
+                height,
+                *from,
+                *to,
+                points,
+                *mosaic_style,
+                style.size,
+                scale,
+            );
             continue;
         }
         let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {
@@ -96,10 +111,12 @@ pub(crate) fn bake_strip(
     let mut read_start = start.saturating_sub(padding);
     let mut read_end = output_end.saturating_add(padding).min(source.height());
     for shape in shapes {
-        let Shape::Mosaic { from, to, style } = shape else {
+        let Shape::Mosaic { style, .. } = shape else {
             continue;
         };
-        let (_, y, _, height) = scaled_aabb(*from, *to, scale);
+        let (_, by, _, bh) = shape.bounds();
+        let y = (by * scale).floor() as i32;
+        let height = (bh * scale).ceil().max(1.0) as u32;
         let block = ((style.size * scale).round().max(2.0) as u32) as i64;
         let region_start = i64::from(y).max(0);
         let region_end = (i64::from(y) + i64::from(height)).clamp(0, i64::from(source.height()));
@@ -188,16 +205,31 @@ pub fn bake_hdr(
         layer.fill(tiny_skia::Color::TRANSPARENT);
     };
     for shape in shapes {
-        if let Shape::Mosaic { from, to, style } = shape {
+        if let Shape::Mosaic {
+            from,
+            to,
+            points,
+            mosaic_style,
+            style,
+        } = shape
+        {
             if has_vector
                 && let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds)
             {
                 flush_vector(layer, bounds, &mut raw);
                 has_vector = false;
             }
-            let (x, y, w, h) = scaled_aabb(*from, *to, scale);
-            let block = (style.size * scale).round().max(2.0) as u32;
-            pixelate_hdr(&mut raw, width, height, (x, y, w, h), block);
+            apply_mosaic_hdr(
+                &mut raw,
+                width,
+                height,
+                *from,
+                *to,
+                points,
+                *mosaic_style,
+                style.size,
+                scale,
+            );
             continue;
         }
         let (Some(layer), Some(bounds)) = (layer.as_mut(), bounds) else {

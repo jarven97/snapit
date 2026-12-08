@@ -366,6 +366,18 @@ impl OverlayView {
                                         });
                                     })
                                 },
+                                current_mosaic_style: self.session.read(cx).annotations().mosaic_style(),
+                                on_select_mosaic_style: {
+                                    let mosaic_overlay = overlay.clone();
+                                    Box::new(move |style, _, _, cx| {
+                                        mosaic_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_mosaic_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
                                 current_path: self.session.read(cx).annotations().arrow_path(),
                                 on_select_path: {
                                     let path_overlay = overlay.clone();

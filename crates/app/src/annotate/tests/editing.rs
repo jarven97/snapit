@@ -288,6 +288,8 @@ fn only_irregular_shapes_keep_the_selection_outline() {
     assert!(!outlined(Shape::Mosaic {
         from: [0.0, 0.0],
         to: [40.0, 20.0],
+        points: Vec::new(),
+        mosaic_style: MosaicStyle::PixelRect,
         style,
     }));
     assert!(!outlined(Shape::Arrow {
