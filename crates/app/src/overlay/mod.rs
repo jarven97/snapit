@@ -231,7 +231,7 @@ pub struct OverlayView {
     size_sliders: Vec<Entity<SliderState>>,
     /// Last values pushed into the controls, so render only writes on change.
     color_shown: u32,
-    size_shown: [f32; 7],
+    size_shown: [f32; AnnotationTool::ALL.len()],
     /// Invalidates queued debounced writes when a newer edit arrives.
     persist_generation: u64,
     /// Whether the inline annotation style bar is expanded.
@@ -371,7 +371,7 @@ impl OverlayView {
             });
         let mut size_sliders = Vec::new();
         let mut size_subscriptions = Vec::new();
-        let mut size_shown = [0.0; 7];
+        let mut size_shown = [0.0; AnnotationTool::ALL.len()];
         for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
             let (min, max) = key.size_range();
             let value = defaults.get(key).size as f32;

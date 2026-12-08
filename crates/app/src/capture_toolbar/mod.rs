@@ -35,7 +35,7 @@ struct ToolDescriptor {
     label_key: &'static str,
 }
 
-const ANNOTATION_TOOLS: [ToolDescriptor; 7] = [
+const ANNOTATION_TOOLS: [ToolDescriptor; 8] = [
     ToolDescriptor {
         tool: Tool::Rect,
         slug: "rect",
@@ -77,6 +77,12 @@ const ANNOTATION_TOOLS: [ToolDescriptor; 7] = [
         slug: "step",
         icon: LucideIcon::ListOrdered,
         label_key: "overlay.tool.step",
+    },
+    ToolDescriptor {
+        tool: Tool::Spotlight,
+        slug: "spotlight",
+        icon: LucideIcon::Sun,
+        label_key: "overlay.tool.spotlight",
     },
 ];
 
@@ -162,6 +168,7 @@ pub fn toolbar_item_icon(item: ToolbarItem) -> Icon {
         ToolbarItem::Mosaic => LucideIcon::Grid3x3.into(),
         ToolbarItem::Text => LucideIcon::Type.into(),
         ToolbarItem::Step => LucideIcon::ListOrdered.into(),
+        ToolbarItem::Spotlight => LucideIcon::Sun.into(),
         ToolbarItem::Undo => LucideIcon::Undo2.into(),
         ToolbarItem::Clear => LucideIcon::Eraser.into(),
         ToolbarItem::Scroll => LucideIcon::ScrollText.into(),
@@ -185,6 +192,7 @@ pub fn toolbar_item_label(item: ToolbarItem, anim_format_label: Option<&str>) ->
         ToolbarItem::Mosaic => t!("overlay.tool.mosaic").to_string(),
         ToolbarItem::Text => t!("overlay.tool.text").to_string(),
         ToolbarItem::Step => t!("overlay.tool.step").to_string(),
+        ToolbarItem::Spotlight => t!("overlay.tool.spotlight").to_string(),
         ToolbarItem::Undo => t!("overlay.undo").to_string(),
         ToolbarItem::Clear => t!("overlay.clear").to_string(),
         ToolbarItem::Scroll => t!("overlay.scroll").to_string(),

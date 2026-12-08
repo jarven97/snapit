@@ -148,7 +148,8 @@ impl OverlayView {
             | ToolbarItem::Pen
             | ToolbarItem::Mosaic
             | ToolbarItem::Text
-            | ToolbarItem::Step => {}
+            | ToolbarItem::Step
+            | ToolbarItem::Spotlight => {}
         }
     }
 

@@ -186,7 +186,7 @@ pub struct ImageEditorView {
     color_picker: Entity<ColorPickerState>,
     size_sliders: Vec<Entity<SliderState>>,
     color_shown: u32,
-    size_shown: [f32; 7],
+    size_shown: [f32; AnnotationTool::ALL.len()],
     style_open: bool,
     mosaics: Arc<Mutex<annotate::MosaicCache>>,
     crop: CropRect,
@@ -258,7 +258,7 @@ impl ImageEditorView {
         ];
 
         let mut size_sliders = Vec::new();
-        let mut size_shown = [0.0; 7];
+        let mut size_shown = [0.0; AnnotationTool::ALL.len()];
         for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
             let (min, max) = key.size_range();
             let value = defaults.get(key).size as f32;

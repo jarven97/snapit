@@ -163,7 +163,9 @@ impl Shape {
     pub fn handles(&self) -> Handles {
         let mut handles = Handles::new();
         match self {
-            Self::Rect { from, to, .. } => push_box_handles(&mut handles, *from, *to),
+            Self::Rect { from, to, .. } | Self::Spotlight { from, to, .. } => {
+                push_box_handles(&mut handles, *from, *to)
+            }
             Self::Mosaic {
                 from,
                 to,
@@ -208,7 +210,9 @@ impl Shape {
     /// and stop at `MIN_SPAN`, so a rectangle never collapses into a line.
     pub(super) fn drag_handle(&mut self, handle: Handle, x: f32, y: f32, constrain: bool) {
         match self {
-            Self::Rect { from, to, .. } | Self::Mosaic { from, to, .. } => {
+            Self::Rect { from, to, .. }
+            | Self::Mosaic { from, to, .. }
+            | Self::Spotlight { from, to, .. } => {
                 drag_box_handle(from, to, handle, x, y, constrain);
             }
             Self::Arrow {

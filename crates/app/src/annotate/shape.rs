@@ -26,6 +26,7 @@ pub enum Tool {
     Mosaic,
     Text,
     Step,
+    Spotlight,
 }
 
 impl Tool {
@@ -38,6 +39,7 @@ impl Tool {
             Self::Mosaic => AnnotationTool::Mosaic,
             Self::Text => AnnotationTool::Text,
             Self::Step => AnnotationTool::Step,
+            Self::Spotlight => AnnotationTool::Spotlight,
         }
     }
 
@@ -50,6 +52,7 @@ impl Tool {
             AnnotationTool::Mosaic => Self::Mosaic,
             AnnotationTool::Text => Self::Text,
             AnnotationTool::Step => Self::Step,
+            AnnotationTool::Spotlight => Self::Spotlight,
         }
     }
 
@@ -71,6 +74,7 @@ impl Tool {
             Self::Mosaic => 4,
             Self::Text => 5,
             Self::Step => 6,
+            Self::Spotlight => 7,
         }
     }
 }
@@ -149,12 +153,17 @@ pub enum Shape {
         tail: Option<[f32; 2]>,
         style: Style,
     },
+    Spotlight {
+        from: [f32; 2],
+        to: [f32; 2],
+        style: Style,
+    },
 }
 
 impl Shape {
     pub(super) fn is_meaningful(&self) -> bool {
         match self {
-            Self::Rect { from, to, .. } => {
+            Self::Rect { from, to, .. } | Self::Spotlight { from, to, .. } => {
                 let (w, h) = span(*from, *to);
                 w >= MIN_SPAN && h >= MIN_SPAN
             }
@@ -208,6 +217,7 @@ impl Shape {
             Self::Mosaic { .. } => Tool::Mosaic,
             Self::Text { .. } => Tool::Text,
             Self::Step { .. } => Tool::Step,
+            Self::Spotlight { .. } => Tool::Spotlight,
         }
     }
 
@@ -219,7 +229,8 @@ impl Shape {
             | Self::Pen { style, .. }
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
-            | Self::Step { style, .. } => *style,
+            | Self::Step { style, .. }
+            | Self::Spotlight { style, .. } => *style,
         }
     }
 
@@ -231,7 +242,8 @@ impl Shape {
             | Self::Pen { style, .. }
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
-            | Self::Step { style, .. } => style,
+            | Self::Step { style, .. }
+            | Self::Spotlight { style, .. } => style,
         }
     }
 
@@ -239,7 +251,7 @@ impl Shape {
     /// shape inside the captured region.
     pub(crate) fn extents(&self) -> (f32, f32, f32, f32) {
         match self {
-            Self::Rect { from, to, .. } => aabb(*from, *to),
+            Self::Rect { from, to, .. } | Self::Spotlight { from, to, .. } => aabb(*from, *to),
             Self::Mosaic {
                 from,
                 to,
@@ -304,7 +316,7 @@ impl Shape {
 
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
         match self {
-            Self::Rect { from, to, .. } => {
+            Self::Rect { from, to, .. } | Self::Spotlight { from, to, .. } => {
                 from[0] += dx;
                 from[1] += dy;
                 to[0] += dx;
@@ -382,6 +394,10 @@ impl Shape {
                 let (x, y, w, h) = aabb(*from, *to);
                 let pad = style.size.max(4.0) / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
+            }
+            Self::Spotlight { from, to, .. } => {
+                let (x, y, w, h) = aabb(*from, *to);
+                (x - 6.0, y - 6.0, w + 12.0, h + 12.0)
             }
             Self::Mosaic {
                 from,
@@ -595,7 +611,7 @@ impl Shape {
                     .any(|pair| point_to_segment(x, y, pair[0], pair[1]) <= slack)
                     || points.first().is_some_and(|p| length(*p, [x, y]) <= slack)
             }
-            Self::Text { .. } | Self::Step { .. } => {
+            Self::Text { .. } | Self::Step { .. } | Self::Spotlight { .. } => {
                 let (bx, by, w, h) = self.bounds();
                 (bx..=bx + w).contains(&x) && (by..=by + h).contains(&y)
             }

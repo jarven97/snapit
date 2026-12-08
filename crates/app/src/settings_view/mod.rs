@@ -83,7 +83,7 @@ pub struct SettingsView {
     preview_color_picker: Entity<ColorPickerState>,
     preview_size_sliders: Vec<Entity<SliderState>>,
     preview_color_shown: u32,
-    preview_size_shown: [f32; 7],
+    preview_size_shown: [f32; AnnotationTool::ALL.len()],
     preview_style_dirty: bool,
     preview_persist_generation: u64,
     _subscriptions: Vec<Subscription>,
@@ -168,7 +168,7 @@ impl SettingsView {
             },
         ));
         let mut preview_size_sliders = Vec::with_capacity(AnnotationTool::ALL.len());
-        let mut preview_size_shown = [0.0; 7];
+        let mut preview_size_shown = [0.0; AnnotationTool::ALL.len()];
         for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
             let (min, max) = key.size_range();
             let value = annotations.get(key).size as f32;

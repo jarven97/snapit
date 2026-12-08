@@ -77,7 +77,7 @@ fn failed_update_keeps_the_previous_config_in_memory_and_on_disk() {
 #[test]
 fn annotation_defaults_cover_every_tool() {
     let config = AnnotationConfig::default();
-    assert_eq!(AnnotationTool::ALL.len(), 7);
+    assert_eq!(AnnotationTool::ALL.len(), 8);
     for tool in AnnotationTool::ALL {
         assert_eq!(config.get(tool), tool.default_style());
     }
@@ -452,7 +452,7 @@ toolbar_hidden = ["mosaic", "bad_tool", "mosaic"]
 fn apply_style_defaults_preserves_toolbar_layout_and_handles_boundaries() {
     let mut current = AnnotationConfig::default();
     assert!(!current.move_tool(AnnotationTool::Rect, -1));
-    assert!(!current.move_tool(AnnotationTool::Step, 1));
+    assert!(!current.move_tool(*AnnotationTool::ALL.last().unwrap(), 1));
     assert!(current.move_tool(AnnotationTool::Text, -2));
     for tool in AnnotationTool::ALL {
         current.set_tool_visible(tool, false);

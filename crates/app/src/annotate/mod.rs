@@ -28,6 +28,7 @@ mod raster;
 mod raster_text;
 mod rect;
 mod shape;
+mod spotlight;
 mod step;
 mod text;
 #[cfg(test)]
@@ -245,6 +246,7 @@ impl Layer {
                         | Shape::Line { .. }
                         | Shape::Pen { .. }
                         | Shape::Mosaic { .. }
+                        | Shape::Spotlight { .. }
                 )
             )
     }
@@ -424,6 +426,13 @@ impl Layer {
                 // drag-drawn shapes so it can be restyled or deleted at once.
                 self.selected = Some(self.shapes.len() - 1);
             }
+            Tool::Spotlight => {
+                self.draft = Some(Shape::Spotlight {
+                    from: p,
+                    to: p,
+                    style,
+                });
+            }
         }
     }
 
@@ -439,7 +448,7 @@ impl Layer {
             self.arrow_dragged = true;
         }
         match self.draft.as_mut() {
-            Some(Shape::Rect { from, to, .. }) => {
+            Some(Shape::Rect { from, to, .. } | Shape::Spotlight { from, to, .. }) => {
                 *to = if constrain {
                     constrain_square(*from, [x, y])
                 } else {

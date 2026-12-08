@@ -11,6 +11,7 @@ use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
+use super::spotlight::paint_gpui_spotlights;
 use super::step::paint_gpui_step_styled;
 use super::text::paint_gpui_text_styled;
 #[cfg(test)]
@@ -90,6 +91,16 @@ pub(crate) fn paint_layer_zoomed_clipped(
     } else {
         usize::MAX
     };
+    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = layer
+        .visible()
+        .filter_map(|shape| match shape {
+            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            _ => None,
+        })
+        .collect();
+    if !spotlights.is_empty() {
+        paint_gpui_spotlights(window, origin, zoom, clip, &spotlights);
+    }
     for (ix, shape) in layer.visible().enumerate() {
         if !shape.intersects(clip) {
             continue;
@@ -281,6 +292,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     scaled,
                 );
             }
+            Shape::Spotlight { .. } => {}
         }
     }
     // The picked annotation gets a live-only outline; `bake` never sees it.
