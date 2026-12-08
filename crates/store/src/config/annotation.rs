@@ -130,6 +130,69 @@ fn deserialize_arrow_path<'de, D: serde::Deserializer<'de>>(
     Ok(ArrowPath::parse(&value).unwrap_or_default())
 }
 
+/// Visual style for line annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineStyle {
+    /// Continuous solid stroke.
+    #[default]
+    Solid,
+    /// Uniform dashed stroke.
+    Dashed,
+    /// Evenly spaced circular dots.
+    Dotted,
+    /// Alternating dashes and dots.
+    DashDot,
+    /// Parallel double stroke.
+    Double,
+    /// Solid stroke with circular anchors on both ends.
+    DotEnds,
+    /// Solid stroke with perpendicular dimension bars on both ends.
+    BarEnds,
+    /// Smooth sinusoidal wave along the line path.
+    Wavy,
+}
+
+impl LineStyle {
+    pub const ALL: [Self; 8] = [
+        Self::Solid,
+        Self::Dashed,
+        Self::Dotted,
+        Self::DashDot,
+        Self::Double,
+        Self::DotEnds,
+        Self::BarEnds,
+        Self::Wavy,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dashed => "dashed",
+            Self::Dotted => "dotted",
+            Self::DashDot => "dashdot",
+            Self::Double => "double",
+            Self::DotEnds => "dotends",
+            Self::BarEnds => "barends",
+            Self::Wavy => "wavy",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_line_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<LineStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(LineStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -244,6 +307,8 @@ pub struct AnnotationConfig {
     pub arrow_path: ArrowPath,
     #[serde(default = "default_line")]
     pub line: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_line_style")]
+    pub line_style: LineStyle,
     #[serde(default = "default_pen")]
     pub pen: AnnotationStyle,
     #[serde(default = "default_mosaic")]
@@ -364,6 +429,7 @@ impl AnnotationConfig {
         self.arrow_style = defaults.arrow_style;
         self.arrow_path = defaults.arrow_path;
         self.line = defaults.line;
+        self.line_style = defaults.line_style;
         self.pen = defaults.pen;
         self.mosaic = defaults.mosaic;
         self.text = defaults.text;
@@ -380,6 +446,7 @@ impl Default for AnnotationConfig {
             arrow_style: ArrowStyle::default(),
             arrow_path: ArrowPath::default(),
             line: style(AnnotationTool::Line),
+            line_style: LineStyle::default(),
             pen: style(AnnotationTool::Pen),
             mosaic: style(AnnotationTool::Mosaic),
             text: style(AnnotationTool::Text),

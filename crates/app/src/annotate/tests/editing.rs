@@ -300,6 +300,7 @@ fn only_irregular_shapes_keep_the_selection_outline() {
         from: [0.0, 0.0],
         to: [40.0, 0.0],
         bends: Vec::new(),
+        line_style: LineStyle::Solid,
         arrow_path: ArrowPath::Curve,
         style,
     }));
@@ -591,5 +592,56 @@ fn upward_translation_also_moves_undo_history_and_drafts() {
     layer.pointer_down(40.0, 40.0);
     layer.translate(0.0, 25.0);
     assert_eq!(layer.draft_origin(), Some([40.0, 65.0]));
+}
+
+#[test]
+fn every_line_style_bakes_straight_and_bent_lines() {
+    for line_style in LineStyle::ALL {
+        for path in ArrowPath::ALL {
+            let mut image = solid(160, 80, [0, 0, 0, 255]);
+            let shape = Shape::Line {
+                from: [16.0, 40.0],
+                to: [144.0, 40.0],
+                bends: vec![[80.0, 18.0]],
+                line_style,
+                arrow_path: path,
+                style: Style {
+                    color: 0xEF4444,
+                    size: 4.0,
+                },
+            };
+            bake(&mut image, &[shape], 1.0);
+            let painted = image.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+            assert!(
+                painted > 40,
+                "{line_style:?} ({path:?}) must paint visible pixels, got {painted}"
+            );
+        }
+    }
+}
+
+#[test]
+fn line_style_can_be_changed_on_selection_and_undone() {
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Line);
+    layer.set_line_style(LineStyle::Dashed);
+    assert_eq!(layer.line_style(), LineStyle::Dashed);
+
+    layer.pointer_down(10.0, 20.0);
+    layer.pointer_move(90.0, 20.0);
+    layer.pointer_up();
+    assert_eq!(layer.selected(), Some(0));
+    assert_eq!(layer.line_style(), LineStyle::Dashed);
+
+    layer.set_line_style(LineStyle::Wavy);
+    assert_eq!(layer.line_style(), LineStyle::Wavy);
+    assert_eq!(layer.config().line_style, LineStyle::Dashed);
+
+    layer.undo();
+    assert_eq!(layer.committed().len(), 1);
+    let Shape::Line { line_style, .. } = &layer.committed()[0] else {
+        panic!("expected Line shape");
+    };
+    assert_eq!(*line_style, LineStyle::Dashed);
 }
 

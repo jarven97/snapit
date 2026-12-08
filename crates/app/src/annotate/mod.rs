@@ -6,13 +6,14 @@
 
 use std::{ops::Range, sync::Arc};
 
-pub use snapit_store::{ArrowPath, ArrowStyle};
+pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle};
 use snapit_store::AnnotationConfig;
 
 mod arrow;
 #[cfg(test)]
 use arrow::*;
 mod edit;
+mod line;
 mod mosaic;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
 mod paint;
@@ -24,6 +25,7 @@ mod shape;
 mod tests;
 
 pub use paint::draft_text_bounds_for_range;
+pub(crate) use line::paint_line_style_preview;
 pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
@@ -322,6 +324,7 @@ impl Layer {
                     from: p,
                     to: p,
                     bends: Vec::new(),
+                    line_style: self.defaults.line_style,
                     arrow_path: self.defaults.arrow_path,
                     style,
                 })

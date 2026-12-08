@@ -5,7 +5,7 @@ use gpui_kit::{
     UnderlineStyle, Window, fill, font, point, px, rgb, size,
 };
 
-use super::arrow::arrow_spine_points;
+use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
 use super::mosaic::*;
 use super::{HANDLE_SIZE, Layer, Shape, Style, aabb, utf16_range_to_byte};
@@ -130,27 +130,34 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 from,
                 to,
                 bends,
+                line_style,
                 arrow_path,
                 style,
             } => {
+                let mut scaled = *style;
+                scaled.size *= zoom;
                 if bends.is_empty() {
-                    paint_gpui_pen(
+                    paint_gpui_line(
                         window,
                         origin,
-                        &[*from, *to],
-                        zoom,
-                        px(style.size * zoom),
-                        rgb(style.color),
+                        z(*from),
+                        &[],
+                        z(*to),
+                        *line_style,
+                        *arrow_path,
+                        scaled,
                     );
                 } else {
-                    let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
-                    paint_gpui_pen(
+                    let scaled_bends: Vec<[f32; 2]> = bends.iter().map(|pt| z(*pt)).collect();
+                    paint_gpui_line(
                         window,
                         origin,
-                        &spine,
-                        zoom,
-                        px(style.size * zoom),
-                        rgb(style.color),
+                        z(*from),
+                        &scaled_bends,
+                        z(*to),
+                        *line_style,
+                        *arrow_path,
+                        scaled,
                     );
                 }
             }

@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use snapit_store::{ArrowPath, ArrowStyle};
+use snapit_store::{ArrowPath, ArrowStyle, LineStyle};
 
 use super::shape::{EditStart, Handle, Handles, Shape, Style, clamp_shift, rebuild_shifted};
 use super::{HISTORY_LIMIT, Layer, ShapeShift};
@@ -75,6 +75,42 @@ impl Layer {
             }
         } else {
             self.defaults.arrow_style = arrow_style;
+        }
+    }
+
+    pub fn line_style(&self) -> LineStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Line { line_style, .. }) => *line_style,
+            _ => self.defaults.line_style,
+        }
+    }
+
+    pub fn set_line_style(&mut self, line_style: LineStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Line {
+                line_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == line_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Line {
+                    line_style: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = line_style;
+                }
+            }
+        } else {
+            self.defaults.line_style = line_style;
+            if let Some(Shape::Line {
+                line_style: slot, ..
+            }) = self.draft.as_mut()
+            {
+                *slot = line_style;
+            }
         }
     }
 

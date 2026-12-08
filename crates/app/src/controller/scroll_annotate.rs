@@ -429,6 +429,18 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_scroll_annotation_line_style(
+        &mut self,
+        line_style: crate::annotate::LineStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_line_style(line_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_path(
         &mut self,
         arrow_path: crate::annotate::ArrowPath,
