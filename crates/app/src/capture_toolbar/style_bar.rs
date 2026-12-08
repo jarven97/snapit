@@ -1,4 +1,4 @@
-//! Shared inline annotation style strip (color picker, size slider, arrow controls, delete).
+//! Shared inline annotation style strip (color picker, size slider, tool style popovers, delete).
 
 use std::rc::Rc;
 
@@ -13,11 +13,14 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, Entity, Hsla, InteractiveElement as _, MouseButton, ParentElement as _,
-    SharedString, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
+    App, Bounds, ClickEvent, Div, Entity, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, Pixels, Rgba, SharedString, Styled as _, Window, canvas, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, Tool};
+use crate::annotate::{
+    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, TextStyle, Tool,
+};
 
 use super::toolbar_divider;
 
@@ -27,6 +30,7 @@ pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &m
 pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type PenStyleHandler = Box<dyn Fn(PenStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type MosaicStyleHandler = Box<dyn Fn(MosaicStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type TextStyleHandler = Box<dyn Fn(TextStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
@@ -40,6 +44,8 @@ pub struct ArrowStyleControls {
     pub on_select_pen_style: PenStyleHandler,
     pub current_mosaic_style: MosaicStyle,
     pub on_select_mosaic_style: MosaicStyleHandler,
+    pub current_text_style: TextStyle,
+    pub on_select_text_style: TextStyleHandler,
     pub current_path: ArrowPath,
     pub on_select_path: ArrowPathHandler,
 }
@@ -104,12 +110,105 @@ pub(super) fn mosaic_style_label(style: MosaicStyle) -> String {
     t!(key).to_string()
 }
 
+pub(super) fn text_style_label(style: TextStyle) -> String {
+    let key = match style {
+        TextStyle::Plain => "overlay.text.style.plain",
+        TextStyle::Bold => "overlay.text.style.bold",
+        TextStyle::Pill => "overlay.text.style.pill",
+        TextStyle::Outlined => "overlay.text.style.outlined",
+    };
+    t!(key).to_string()
+}
+
 pub(super) fn arrow_path_toggle_label(path: ArrowPath) -> String {
     let key = match path {
         ArrowPath::Curve => "overlay.arrow.path.toggle_curve",
         ArrowPath::Polyline => "overlay.arrow.path.toggle_polyline",
     };
     t!(key).to_string()
+}
+
+type StyleSelectHandler<T> = Box<dyn Fn(T, &ClickEvent, &mut Window, &mut App) + 'static>;
+
+#[allow(clippy::too_many_arguments)]
+fn style_grid_popover<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    kind: &'static str,
+    all: &'static [T],
+    columns: usize,
+    cell_width: f32,
+    current: T,
+    icon_color: Rgba,
+    as_str: fn(T) -> &'static str,
+    label_of: fn(T) -> String,
+    paint: fn(&mut Window, &mut App, Bounds<Pixels>, T, Rgba),
+    on_select: StyleSelectHandler<T>,
+) -> Popover {
+    let on_select = Rc::new(on_select);
+    let current_label = label_of(current);
+    let trigger_preview = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| paint(window, cx, bounds, current, icon_color),
+    )
+    .w(px(18.))
+    .h(px(14.));
+    let trigger = Button::new(SharedString::from(format!("{id_prefix}-{kind}-style-btn")))
+        .small()
+        .ghost()
+        .compact()
+        .dropdown_caret(true)
+        .tooltip(current_label.clone())
+        .accessibility_label(current_label)
+        .child(trigger_preview);
+
+    Popover::new(SharedString::from(format!(
+        "{id_prefix}-{kind}-style-popover"
+    )))
+    .p_1()
+    .trigger(trigger)
+    .content(move |_, _, cx| {
+        let popover_entity = cx.entity().clone();
+        let item_icon_color = cx.theme().popover_foreground.to_rgb();
+        let mut grid = v_flex()
+            .gap_0p5()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for row_styles in all.chunks(columns.max(1)) {
+            let mut row = h_flex().gap_0p5().items_center();
+            for &style in row_styles {
+                let on_select = on_select.clone();
+                let popover_entity = popover_entity.clone();
+                let label = label_of(style);
+                let selected = current == style;
+                let preview = canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| paint(window, cx, bounds, style, item_icon_color),
+                )
+                .w(px(cell_width))
+                .h(px(16.))
+                .flex_none();
+                row = row.child(
+                    Button::new(SharedString::from(format!(
+                        "{id_prefix}-{kind}-{}",
+                        as_str(style)
+                    )))
+                    .small()
+                    .ghost()
+                    .compact()
+                    .selected(selected)
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .child(preview)
+                    .on_click(move |event, window, cx| {
+                        on_select(style, event, window, cx);
+                        popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                    }),
+                );
+            }
+            grid = grid.child(row);
+        }
+        grid
+    })
 }
 
 /// Compact inline style strip matching the live scroll-annotation bar:
@@ -141,10 +240,11 @@ pub fn render_annotation_style_bar(
     let show_line_style = active_tool == Tool::Line;
     let show_pen_style = active_tool == Tool::Pen;
     let show_mosaic_style = active_tool == Tool::Mosaic;
+    let show_text_style = active_tool == Tool::Text;
     let show_path_toggle = matches!(active_tool, Tool::Arrow | Tool::Line);
     let arrow_controls = matches!(
         active_tool,
-        Tool::Rect | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Mosaic
+        Tool::Rect | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Mosaic | Tool::Text
     )
     .then_some(arrow_controls)
     .flatten();
@@ -166,171 +266,84 @@ pub fn render_annotation_style_bar(
                 .child(value_label),
         )
         .when_some(arrow_controls, |this, controls| {
-            let current_style = controls.current;
-            let on_select = Rc::new(controls.on_select);
-            let current_style_label = arrow_style_label(current_style);
-            let trigger_preview = canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    annotate::paint_arrow_style_preview(
-                        window,
-                        bounds,
-                        current_style,
-                        icon_color,
-                    );
-                },
-            )
-            .w(px(18.))
-            .h(px(14.));
-            let arrow_trigger = Button::new(SharedString::from(format!(
-                "{id_prefix}-arrow-style-btn"
-            )))
-            .small()
-            .ghost()
-            .compact()
-            .dropdown_caret(true)
-            .tooltip(current_style_label.clone())
-            .accessibility_label(current_style_label)
-            .child(trigger_preview);
-
-            let arrow_popover = Popover::new(SharedString::from(format!(
-                "{id_prefix}-arrow-style-popover"
-            )))
-            .p_1()
-            .trigger(arrow_trigger)
-            .content(move |_, _, cx| {
-                let popover_entity = cx.entity().clone();
-                let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut grid = v_flex()
-                    .gap_0p5()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for row_styles in ArrowStyle::ALL.chunks(3) {
-                    let mut row = h_flex().gap_0p5().items_center();
-                    for &style in row_styles {
-                        let on_select = on_select.clone();
-                        let popover_entity = popover_entity.clone();
-                        let label = arrow_style_label(style);
-                        let selected = current_style == style;
-                        let preview = canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                annotate::paint_arrow_style_preview(
-                                    window,
-                                    bounds,
-                                    style,
-                                    item_icon_color,
-                                );
-                            },
-                        )
-                        .w(px(24.))
-                        .h(px(16.))
-                        .flex_none();
-                        row = row.child(
-                            Button::new(SharedString::from(format!(
-                                "{id_prefix}-arrow-{}",
-                                style.as_str()
-                            )))
-                            .small()
-                            .ghost()
-                            .compact()
-                            .selected(selected)
-                            .tooltip(label.clone())
-                            .accessibility_label(label)
-                            .child(preview)
-                            .on_click(move |event, window, cx| {
-                                on_select(style, event, window, cx);
-                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                            }),
-                        );
-                    }
-                    grid = grid.child(row);
-                }
-                grid
-            });
-
-            let current_line_style = controls.current_line_style;
-            let on_select_line_style = Rc::new(controls.on_select_line_style);
-            let current_line_label = line_style_label(current_line_style);
-            let line_trigger_preview = canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    annotate::paint_line_style_preview(
-                        window,
-                        bounds,
-                        current_line_style,
-                        icon_color,
-                    );
-                },
-            )
-            .w(px(18.))
-            .h(px(14.));
-            let line_trigger = Button::new(SharedString::from(format!(
-                "{id_prefix}-line-style-btn"
-            )))
-            .small()
-            .ghost()
-            .compact()
-            .dropdown_caret(true)
-            .tooltip(current_line_label.clone())
-            .accessibility_label(current_line_label)
-            .child(line_trigger_preview);
-
-            let line_popover = Popover::new(SharedString::from(format!(
-                "{id_prefix}-line-style-popover"
-            )))
-            .p_1()
-            .trigger(line_trigger)
-            .content(move |_, _, cx| {
-                let popover_entity = cx.entity().clone();
-                let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut grid = v_flex()
-                    .gap_0p5()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for row_styles in LineStyle::ALL.chunks(2) {
-                    let mut row = h_flex().gap_0p5().items_center();
-                    for &style in row_styles {
-                        let on_select = on_select_line_style.clone();
-                        let popover_entity = popover_entity.clone();
-                        let label = line_style_label(style);
-                        let selected = current_line_style == style;
-                        let preview = canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                annotate::paint_line_style_preview(
-                                    window,
-                                    bounds,
-                                    style,
-                                    item_icon_color,
-                                );
-                            },
-                        )
-                        .w(px(28.))
-                        .h(px(16.))
-                        .flex_none();
-                        row = row.child(
-                            Button::new(SharedString::from(format!(
-                                "{id_prefix}-line-{}",
-                                style.as_str()
-                            )))
-                            .small()
-                            .ghost()
-                            .compact()
-                            .selected(selected)
-                            .tooltip(label.clone())
-                            .accessibility_label(label)
-                            .child(preview)
-                            .on_click(move |event, window, cx| {
-                                on_select(style, event, window, cx);
-                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                            }),
-                        );
-                    }
-                    grid = grid.child(row);
-                }
-                grid
-            });
+            let rect_popover = style_grid_popover(
+                id_prefix,
+                "rect",
+                &RectStyle::ALL,
+                3,
+                24.0,
+                controls.current_rect_style,
+                icon_color,
+                RectStyle::as_str,
+                rect_style_label,
+                |w, _, b, s, c| annotate::paint_rect_style_preview(w, b, s, c),
+                controls.on_select_rect_style,
+            );
+            let arrow_popover = style_grid_popover(
+                id_prefix,
+                "arrow",
+                &ArrowStyle::ALL,
+                3,
+                24.0,
+                controls.current,
+                icon_color,
+                ArrowStyle::as_str,
+                arrow_style_label,
+                |w, _, b, s, c| annotate::paint_arrow_style_preview(w, b, s, c),
+                controls.on_select,
+            );
+            let line_popover = style_grid_popover(
+                id_prefix,
+                "line",
+                &LineStyle::ALL,
+                2,
+                28.0,
+                controls.current_line_style,
+                icon_color,
+                LineStyle::as_str,
+                line_style_label,
+                |w, _, b, s, c| annotate::paint_line_style_preview(w, b, s, c),
+                controls.on_select_line_style,
+            );
+            let pen_popover = style_grid_popover(
+                id_prefix,
+                "pen",
+                &PenStyle::ALL,
+                3,
+                26.0,
+                controls.current_pen_style,
+                icon_color,
+                PenStyle::as_str,
+                pen_style_label,
+                |w, _, b, s, c| annotate::paint_pen_style_preview(w, b, s, c),
+                controls.on_select_pen_style,
+            );
+            let mosaic_popover = style_grid_popover(
+                id_prefix,
+                "mosaic",
+                &MosaicStyle::ALL,
+                2,
+                24.0,
+                controls.current_mosaic_style,
+                icon_color,
+                MosaicStyle::as_str,
+                mosaic_style_label,
+                |w, _, b, s, c| annotate::paint_mosaic_style_preview(w, b, s, c),
+                controls.on_select_mosaic_style,
+            );
+            let text_popover = style_grid_popover(
+                id_prefix,
+                "text",
+                &TextStyle::ALL,
+                2,
+                24.0,
+                controls.current_text_style,
+                icon_color,
+                TextStyle::as_str,
+                text_style_label,
+                annotate::paint_text_style_preview,
+                controls.on_select_text_style,
+            );
 
             let current_path = controls.current_path;
             let next_path = current_path.toggle();
@@ -339,12 +352,7 @@ pub fn render_annotation_style_bar(
             let path_preview = canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    annotate::paint_arrow_path_preview(
-                        window,
-                        bounds,
-                        current_path,
-                        icon_color,
-                    );
+                    annotate::paint_arrow_path_preview(window, bounds, current_path, icon_color);
                 },
             )
             .w(px(16.))
@@ -360,258 +368,13 @@ pub fn render_annotation_style_bar(
             .child(path_preview)
             .on_click(move |event, window, cx| on_select_path(next_path, event, window, cx));
 
-            let current_rect_style = controls.current_rect_style;
-            let on_select_rect_style = Rc::new(controls.on_select_rect_style);
-            let current_rect_label = rect_style_label(current_rect_style);
-            let rect_trigger_preview = canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    annotate::paint_rect_style_preview(
-                        window,
-                        bounds,
-                        current_rect_style,
-                        icon_color,
-                    );
-                },
-            )
-            .w(px(18.))
-            .h(px(14.));
-            let rect_trigger = Button::new(SharedString::from(format!(
-                "{id_prefix}-rect-style-btn"
-            )))
-            .small()
-            .ghost()
-            .compact()
-            .dropdown_caret(true)
-            .tooltip(current_rect_label.clone())
-            .accessibility_label(current_rect_label)
-            .child(rect_trigger_preview);
-
-            let rect_popover = Popover::new(SharedString::from(format!(
-                "{id_prefix}-rect-style-popover"
-            )))
-            .p_1()
-            .trigger(rect_trigger)
-            .content(move |_, _, cx| {
-                let popover_entity = cx.entity().clone();
-                let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut grid = v_flex()
-                    .gap_0p5()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for row_styles in RectStyle::ALL.chunks(3) {
-                    let mut row = h_flex().gap_0p5().items_center();
-                    for &style in row_styles {
-                        let on_select = on_select_rect_style.clone();
-                        let popover_entity = popover_entity.clone();
-                        let label = rect_style_label(style);
-                        let selected = current_rect_style == style;
-                        let preview = canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                annotate::paint_rect_style_preview(
-                                    window,
-                                    bounds,
-                                    style,
-                                    item_icon_color,
-                                );
-                            },
-                        )
-                        .w(px(24.))
-                        .h(px(16.))
-                        .flex_none();
-                        row = row.child(
-                            Button::new(SharedString::from(format!(
-                                "{id_prefix}-rect-{}",
-                                style.as_str()
-                            )))
-                            .small()
-                            .ghost()
-                            .compact()
-                            .selected(selected)
-                            .tooltip(label.clone())
-                            .accessibility_label(label)
-                            .child(preview)
-                            .on_click(move |event, window, cx| {
-                                on_select(style, event, window, cx);
-                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                            }),
-                        );
-                    }
-                    grid = grid.child(row);
-                }
-                grid
-            });
-
-            let current_pen_style = controls.current_pen_style;
-            let on_select_pen_style = Rc::new(controls.on_select_pen_style);
-            let current_pen_label = pen_style_label(current_pen_style);
-            let pen_trigger_preview = canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    annotate::paint_pen_style_preview(
-                        window,
-                        bounds,
-                        current_pen_style,
-                        icon_color,
-                    );
-                },
-            )
-            .w(px(18.))
-            .h(px(14.));
-            let pen_trigger = Button::new(SharedString::from(format!(
-                "{id_prefix}-pen-style-btn"
-            )))
-            .small()
-            .ghost()
-            .compact()
-            .dropdown_caret(true)
-            .tooltip(current_pen_label.clone())
-            .accessibility_label(current_pen_label)
-            .child(pen_trigger_preview);
-
-            let pen_popover = Popover::new(SharedString::from(format!(
-                "{id_prefix}-pen-style-popover"
-            )))
-            .p_1()
-            .trigger(pen_trigger)
-            .content(move |_, _, cx| {
-                let popover_entity = cx.entity().clone();
-                let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut row = h_flex()
-                    .gap_0p5()
-                    .items_center()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for style in PenStyle::ALL {
-                    let on_select = on_select_pen_style.clone();
-                    let popover_entity = popover_entity.clone();
-                    let label = pen_style_label(style);
-                    let selected = current_pen_style == style;
-                    let preview = canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            annotate::paint_pen_style_preview(
-                                window,
-                                bounds,
-                                style,
-                                item_icon_color,
-                            );
-                        },
-                    )
-                    .w(px(26.))
-                    .h(px(16.))
-                    .flex_none();
-                    row = row.child(
-                        Button::new(SharedString::from(format!(
-                            "{id_prefix}-pen-{}",
-                            style.as_str()
-                        )))
-                        .small()
-                        .ghost()
-                        .compact()
-                        .selected(selected)
-                        .tooltip(label.clone())
-                        .accessibility_label(label)
-                        .child(preview)
-                        .on_click(move |event, window, cx| {
-                            on_select(style, event, window, cx);
-                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                        }),
-                    );
-                }
-                row
-            });
-
-            let current_mosaic_style = controls.current_mosaic_style;
-            let on_select_mosaic_style = Rc::new(controls.on_select_mosaic_style);
-            let current_mosaic_label = mosaic_style_label(current_mosaic_style);
-            let mosaic_trigger_preview = canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    annotate::paint_mosaic_style_preview(
-                        window,
-                        bounds,
-                        current_mosaic_style,
-                        icon_color,
-                    );
-                },
-            )
-            .w(px(18.))
-            .h(px(14.));
-            let mosaic_trigger = Button::new(SharedString::from(format!(
-                "{id_prefix}-mosaic-style-btn"
-            )))
-            .small()
-            .ghost()
-            .compact()
-            .dropdown_caret(true)
-            .tooltip(current_mosaic_label.clone())
-            .accessibility_label(current_mosaic_label)
-            .child(mosaic_trigger_preview);
-
-            let mosaic_popover = Popover::new(SharedString::from(format!(
-                "{id_prefix}-mosaic-style-popover"
-            )))
-            .p_1()
-            .trigger(mosaic_trigger)
-            .content(move |_, _, cx| {
-                let popover_entity = cx.entity().clone();
-                let item_icon_color = cx.theme().popover_foreground.to_rgb();
-                let mut grid = v_flex()
-                    .gap_0p5()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for row_styles in MosaicStyle::ALL.chunks(2) {
-                    let mut row = h_flex().gap_0p5().items_center();
-                    for &style in row_styles {
-                        let on_select = on_select_mosaic_style.clone();
-                        let popover_entity = popover_entity.clone();
-                        let label = mosaic_style_label(style);
-                        let selected = current_mosaic_style == style;
-                        let preview = canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                annotate::paint_mosaic_style_preview(
-                                    window,
-                                    bounds,
-                                    style,
-                                    item_icon_color,
-                                );
-                            },
-                        )
-                        .w(px(24.))
-                        .h(px(16.))
-                        .flex_none();
-                        row = row.child(
-                            Button::new(SharedString::from(format!(
-                                "{id_prefix}-mosaic-{}",
-                                style.as_str()
-                            )))
-                            .small()
-                            .ghost()
-                            .compact()
-                            .selected(selected)
-                            .tooltip(label.clone())
-                            .accessibility_label(label)
-                            .child(preview)
-                            .on_click(move |event, window, cx| {
-                                on_select(style, event, window, cx);
-                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
-                            }),
-                        );
-                    }
-                    grid = grid.child(row);
-                }
-                grid
-            });
-
             this.child(toolbar_divider(theme))
                 .when(show_rect_style, |this| this.child(rect_popover))
                 .when(show_arrow_style, |this| this.child(arrow_popover))
                 .when(show_line_style, |this| this.child(line_popover))
                 .when(show_pen_style, |this| this.child(pen_popover))
                 .when(show_mosaic_style, |this| this.child(mosaic_popover))
+                .when(show_text_style, |this| this.child(text_popover))
                 .when(show_path_toggle, |this| this.child(path_button))
         })
         .when_some(on_delete, |this, on_delete| {

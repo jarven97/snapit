@@ -530,7 +530,15 @@ impl OverlayView {
                     true
                 }
                 "enter" => {
-                    controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
+                    if stroke.modifiers.shift {
+                        controller.update(cx, |controller, cx| {
+                            controller.newline_scroll_annotation(cx)
+                        });
+                    } else {
+                        controller.update(cx, |controller, cx| {
+                            controller.commit_scroll_annotation(cx)
+                        });
+                    }
                     true
                 }
                 "escape" => {
@@ -617,6 +625,11 @@ impl OverlayView {
             "backspace" | "delete" => {
                 self.session
                     .update(cx, |session, cx| session.annotation_backspace(cx));
+                true
+            }
+            "enter" if stroke.modifiers.shift => {
+                self.session
+                    .update(cx, |session, cx| session.annotation_newline(cx));
                 true
             }
             _ => false,

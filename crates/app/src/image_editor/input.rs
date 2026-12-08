@@ -425,7 +425,11 @@ impl ImageEditorView {
                 true
             }
             "enter" => {
-                self.annotations.commit();
+                if stroke.modifiers.shift {
+                    self.annotations.insert_newline();
+                } else {
+                    self.annotations.commit();
+                }
                 true
             }
             "escape" => {

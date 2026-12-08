@@ -2,31 +2,126 @@
 
 use std::sync::OnceLock;
 
-use tiny_skia::Pixmap;
+use snapit_store::TextStyle;
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use super::DIGITS;
+use super::raster::rgba;
+use super::text::{TEXT_LINE_HEIGHT_FACTOR, contrast_rgb};
 
-pub(super) fn draw_text(
+pub(super) fn draw_text_styled(
     pixmap: &mut Pixmap,
     at: [f32; 2],
     text: &str,
+    text_style: TextStyle,
     scale: f32,
     font_size: f32,
-    color: [u8; 4],
+    color_rgb: u32,
 ) {
     if text.is_empty() {
         return;
     }
     let size = (font_size * scale).max(8.0);
-    draw_label(
-        pixmap,
-        at[0] * scale,
-        at[1] * scale + size * 0.8,
-        text,
-        size,
-        color,
-        false,
-    );
+    let line_height = size * TEXT_LINE_HEIGHT_FACTOR;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (pad_x, pad_y) = if text_style == TextStyle::Pill {
+        ((size * 0.45).max(6.0 * scale), (size * 0.22).max(3.0 * scale))
+    } else {
+        (0.0, 0.0)
+    };
+    let base_x = at[0] * scale;
+    let base_y = at[1] * scale;
+
+    if text_style == TextStyle::Pill {
+        let max_w = lines
+            .iter()
+            .map(|l| measure_line_width(l, size))
+            .fold(0.0_f32, f32::max)
+            .max(size * 0.6);
+        let pill_w = max_w + pad_x * 2.0;
+        let pill_h = lines.len().max(1) as f32 * line_height + pad_y * 2.0;
+        let radius = (size * 0.3).clamp(4.0 * scale, 12.0 * scale);
+        fill_rounded_rect(pixmap, base_x, base_y, pill_w, pill_h, radius, rgba(color_rgb));
+    }
+
+    let fg = if text_style == TextStyle::Pill {
+        rgba(contrast_rgb(color_rgb))
+    } else {
+        rgba(color_rgb)
+    };
+    let bold = matches!(text_style, TextStyle::Bold | TextStyle::Outlined);
+    let bold_dx = (size * 0.045).clamp(1.0, 2.5);
+    let outline_d = (size * 0.065).clamp(1.0, 3.0);
+    let halo = rgba(contrast_rgb(color_rgb));
+
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let lx = base_x + pad_x;
+        let ly = base_y + pad_y + i as f32 * line_height + size * 0.82;
+        if text_style == TextStyle::Outlined {
+            for (ox, oy) in [
+                (-outline_d, 0.0),
+                (outline_d, 0.0),
+                (0.0, -outline_d),
+                (0.0, outline_d),
+                (-outline_d, -outline_d),
+                (outline_d, -outline_d),
+                (-outline_d, outline_d),
+                (outline_d, outline_d),
+            ] {
+                draw_label(pixmap, lx + ox, ly + oy, line, size, halo, false);
+            }
+        }
+        draw_label(pixmap, lx, ly, line, size, fg, false);
+        if bold {
+            draw_label(pixmap, lx + bold_dx, ly, line, size, fg, false);
+        }
+    }
+}
+
+fn measure_line_width(text: &str, size: f32) -> f32 {
+    if let Some(font) = annotation_font() {
+        return text
+            .chars()
+            .map(|ch| font.metrics(ch, size).advance_width)
+            .sum();
+    }
+    text.chars()
+        .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
+        .sum::<f32>()
+        * size
+}
+
+fn fill_rounded_rect(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: [u8; 4],
+) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
 }
 
 pub(super) fn draw_label(

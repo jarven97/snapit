@@ -13,7 +13,7 @@ use super::line::stroke_line;
 use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
-use super::raster_text::{draw_label, draw_text};
+use super::raster_text::{draw_label, draw_text_styled};
 use super::{Shape, Style, WHITE};
 
 /// Rasterize committed shapes onto a cropped RGBA bitmap using a tight
@@ -257,15 +257,26 @@ fn vector_pixel_bounds(shapes: &[Shape], scale: f32, width: u32, height: u32) ->
         }
         let (x, y, w, h) = shape.bounds();
         let (x0, y0, x1, y1) = match shape {
-            Shape::Text { at, text, style } => {
+            Shape::Text {
+                at,
+                text,
+                text_style: _,
+                style,
+            } => {
                 let font_px = (style.size * scale).max(8.0);
-                let est_w = (text.chars().count() as f32 * font_px * 1.5).max(font_px * 2.0);
+                let lines = text.split('\n').count().max(1) as f32;
+                let longest = text
+                    .split('\n')
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(1);
+                let est_w = (longest as f32 * font_px * 1.5).max(font_px * 2.0);
                 let pad = font_px * 1.5;
                 (
                     at[0] * scale - pad,
                     at[1] * scale - pad,
                     at[0] * scale + est_w + pad,
-                    at[1] * scale + font_px * 2.5 + pad,
+                    at[1] * scale + lines * font_px * 1.5 + pad,
                 )
             }
             _ => {
@@ -347,9 +358,12 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             pen_style,
             style,
         } => stroke_pen(layer, points, *pen_style, scale, *style),
-        Shape::Text { at, text, style } => {
-            draw_text(layer, *at, text, scale, style.size, rgba(style.color))
-        }
+        Shape::Text {
+            at,
+            text,
+            text_style,
+            style,
+        } => draw_text_styled(layer, *at, text, *text_style, scale, style.size, style.color),
         Shape::Step { at, number, style } => {
             draw_step(layer, *at, *number, scale, style.size, style.color)
         }

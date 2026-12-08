@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, font, point, px, rgb, size,
+    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill,
+    font, point, px, rgb, size,
 };
 
 use snapit_store::PenStyle;
@@ -11,6 +11,9 @@ use super::line::paint_gpui_line;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
+use super::text::paint_gpui_text_styled;
+#[cfg(test)]
+use super::text::styled_text_runs;
 use super::mosaic::*;
 use super::mosaic_blur::mosaic_styled_blocks;
 use super::{HANDLE_SIZE, Layer, Shape, Style, utf16_range_to_byte};
@@ -231,7 +234,12 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     paint_gpui_mosaic_zoomed(window, origin, &blocks, zoom);
                 }
             }
-            Shape::Text { at, text, style } => {
+            Shape::Text {
+                at,
+                text,
+                text_style,
+                style,
+            } => {
                 let mut scaled = *style;
                 scaled.size *= zoom;
                 let active_draft = typing && ix == last;
@@ -240,12 +248,13 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 } else {
                     None
                 };
-                paint_gpui_text(
+                paint_gpui_text_styled(
                     window,
                     cx,
                     origin,
                     z(*at),
                     text,
+                    *text_style,
                     marked,
                     active_draft,
                     scaled,
@@ -331,7 +340,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
 
 /// Live-only rectangle outline, shared by the picked-shape highlight and the
 /// text editing frame. Neither is part of the baked screenshot.
-fn stroke_gpui_box(
+pub(super) fn stroke_gpui_box(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     color: gpui_kit::Rgba,
@@ -442,98 +451,9 @@ pub fn draft_text_bounds_for_range(
     ))
 }
 
+#[cfg(test)]
 pub(super) fn text_runs(shown: &str, marked: Option<Range<usize>>, color: Hsla) -> Vec<TextRun> {
-    let plain = |len: usize| TextRun {
-        len,
-        font: font(".SystemUIFont"),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    if let Some(range) = marked
-        && range.start < range.end
-        && range.end <= shown.len()
-        && shown.is_char_boundary(range.start)
-        && shown.is_char_boundary(range.end)
-    {
-        let mut runs = Vec::with_capacity(3);
-        if range.start > 0 {
-            runs.push(plain(range.start));
-        }
-        runs.push(TextRun {
-            len: range.len(),
-            font: font(".SystemUIFont"),
-            color,
-            background_color: None,
-            underline: Some(UnderlineStyle {
-                thickness: px(1.),
-                color: Some(color),
-                wavy: false,
-            }),
-            strikethrough: None,
-        });
-        if range.end < shown.len() {
-            runs.push(plain(shown.len() - range.end));
-        }
-        return runs;
-    }
-    vec![plain(shown.len())]
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_gpui_text(
-    window: &mut Window,
-    cx: &mut App,
-    origin: Point<Pixels>,
-    at: [f32; 2],
-    text: &str,
-    marked: Option<Range<usize>>,
-    caret: bool,
-    style: Style,
-) {
-    let pos = gpui_pt(origin, at);
-    let font_size = px(style.size);
-    let color = rgb(style.color);
-    let shown = if text.is_empty() {
-        if caret { " " } else { return }
-    } else {
-        text
-    };
-    let runs = text_runs(
-        shown,
-        if text.is_empty() { None } else { marked },
-        color.into(),
-    );
-    let line = window.text_system().shape_line(
-        SharedString::from(shown.to_string()),
-        font_size,
-        &runs,
-        None,
-    );
-    // The frame is drawn under the glyphs and only while this draft is being
-    // edited; it is never part of the exported image.
-    if caret {
-        stroke_gpui_box(
-            window,
-            text_edit_box(pos, line.width(), font_size),
-            rgb(0x3B82F6),
-            px(1.),
-        );
-    }
-    let _ = line.paint(pos, font_size * 1.25, TextAlign::Left, None, window, cx);
-    if caret {
-        let caret_x = pos.x
-            + if text.is_empty() {
-                px(0.)
-            } else {
-                line.width()
-            };
-        window.paint_quad(fill(
-            Bounds::new(point(caret_x, pos.y), size(px(1.5), font_size * 1.2)),
-            color,
-        ));
-    }
+    styled_text_runs(shown, marked, color, false)
 }
 
 fn paint_gpui_step(

@@ -94,6 +94,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_text_style(
+        &mut self,
+        text_style: annotate::TextStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_text_style(text_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,
@@ -316,6 +325,11 @@ impl CaptureSession {
 
     pub fn annotation_backspace(&mut self, cx: &mut Context<Self>) {
         self.annotations.backspace();
+        cx.notify();
+    }
+
+    pub fn annotation_newline(&mut self, cx: &mut Context<Self>) {
+        self.annotations.insert_newline();
         cx.notify();
     }
 

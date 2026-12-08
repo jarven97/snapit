@@ -180,6 +180,16 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
         unknown_mosaic.annotations.mosaic_style,
         MosaicStyle::PixelRect
     );
+
+    for style in TextStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.text_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.text_style, style);
+    }
+    let unknown_text = Config::from_toml("[annotations]\ntext_style = \"neon\"\n").unwrap();
+    assert_eq!(unknown_text.annotations.text_style, TextStyle::Plain);
 }
 
 #[test]
