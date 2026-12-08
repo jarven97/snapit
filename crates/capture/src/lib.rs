@@ -108,11 +108,55 @@ impl MonitorInfo {
     }
 }
 
+/// Read-only shared BGRA pixel buffer (such as a GPUI `RenderImage`) that lets
+/// [`Screenshot`] transfer ownership of its BGRA buffer without cloning it,
+/// while still converting to RGBA lazily on demand.
+pub trait SharedBgra: Send + Sync {
+    fn dimensions(&self) -> (u32, u32);
+    fn as_bgra_bytes(&self) -> &[u8];
+}
+
+#[cfg(target_os = "macos")]
+enum BgraBacking {
+    Owned(RgbaImage),
+    Shared(Arc<dyn SharedBgra>),
+}
+
+#[cfg(target_os = "macos")]
+impl BgraBacking {
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Owned(image) => image.dimensions(),
+            Self::Shared(shared) => shared.dimensions(),
+        }
+    }
+
+    fn to_rgba(&self) -> RgbaImage {
+        match self {
+            Self::Owned(image) => freeze::bgra_to_rgba_image(image),
+            Self::Shared(shared) => {
+                let (width, height) = shared.dimensions();
+                freeze::bgra_bytes_to_rgba_image(width, height, shared.as_bgra_bytes())
+            }
+        }
+    }
+
+    fn into_rgba(self) -> RgbaImage {
+        match self {
+            Self::Owned(image) => freeze::bgra_to_rgba_in_place(image),
+            Self::Shared(shared) => {
+                let (width, height) = shared.dimensions();
+                freeze::bgra_bytes_to_rgba_image(width, height, shared.as_bgra_bytes())
+            }
+        }
+    }
+}
+
 enum ScreenshotPixels {
     Rgba(Arc<RgbaImage>),
     #[cfg(target_os = "macos")]
     LazyFromBgra {
-        bgra: Arc<RgbaImage>,
+        bgra: BgraBacking,
         rgba: OnceLock<Arc<RgbaImage>>,
     },
 }
@@ -133,9 +177,7 @@ impl ScreenshotPixels {
         match self {
             Self::Rgba(image) => image,
             #[cfg(target_os = "macos")]
-            Self::LazyFromBgra { bgra, rgba } => {
-                rgba.get_or_init(|| Arc::new(freeze::bgra_to_rgba_image(bgra)))
-            }
+            Self::LazyFromBgra { bgra, rgba } => rgba.get_or_init(|| Arc::new(bgra.to_rgba())),
         }
     }
 
@@ -147,10 +189,7 @@ impl ScreenshotPixels {
                 if let Some(image) = rgba.into_inner() {
                     Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone())
                 } else {
-                    match Arc::try_unwrap(bgra) {
-                        Ok(owned) => freeze::bgra_to_rgba_in_place(owned),
-                        Err(shared) => freeze::bgra_to_rgba_image(&shared),
-                    }
+                    bgra.into_rgba()
                 }
             }
         }
@@ -171,7 +210,7 @@ pub struct Screenshot {
     monitor: MonitorInfo,
     pixels: Arc<ScreenshotPixels>,
     hdr: Option<Arc<HdrImage>>,
-    bgra: Option<Arc<RgbaImage>>,
+    bgra: Option<RgbaImage>,
     windows: Vec<WindowInfo>,
 }
 
@@ -203,12 +242,31 @@ impl Screenshot {
         }
     }
 
-    /// Take a GPUI-ready BGRA preview when capture produced one without an
-    /// intermediate RGBA->BGRA pass.
-    pub fn take_bgra(&mut self) -> Option<RgbaImage> {
-        self.bgra
-            .take()
-            .map(|image| Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone()))
+    /// Move a GPUI-ready BGRA buffer into a caller-owned shared container `T`
+    /// without cloning the pixel bytes, while keeping lazy BGRA->RGBA backing
+    /// intact when this screenshot has not yet been converted to RGBA.
+    pub fn share_bgra<T, F>(&mut self, wrap: F) -> Option<Arc<T>>
+    where
+        T: SharedBgra + 'static,
+        F: FnOnce(RgbaImage) -> Arc<T>,
+    {
+        if let Some(bgra) = self.bgra.take() {
+            return Some(wrap(bgra));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(ScreenshotPixels::LazyFromBgra { bgra, .. }) = Arc::get_mut(&mut self.pixels)
+            && matches!(bgra, BgraBacking::Owned(_))
+        {
+            let BgraBacking::Owned(owned) =
+                std::mem::replace(bgra, BgraBacking::Owned(RgbaImage::new(0, 0)))
+            else {
+                unreachable!()
+            };
+            let shared = wrap(owned);
+            *bgra = BgraBacking::Shared(Arc::clone(&shared) as Arc<dyn SharedBgra>);
+            return Some(shared);
+        }
+        None
     }
 
     /// The same frame as half-float scRGB, when the display is in HDR mode and
@@ -389,19 +447,16 @@ pub fn capture_all(hdr_monitors: &[u32]) -> Result<Vec<Screenshot>> {
             let (pixels, bgra) = match (captured.image, captured.bgra) {
                 (Some(image), bgra) => (
                     Arc::new(ScreenshotPixels::Rgba(Arc::new(image))),
-                    bgra.map(Arc::new),
+                    bgra,
                 ),
                 #[cfg(target_os = "macos")]
-                (None, Some(bgra)) => {
-                    let bgra = Arc::new(bgra);
-                    (
-                        Arc::new(ScreenshotPixels::LazyFromBgra {
-                            bgra: Arc::clone(&bgra),
-                            rgba: OnceLock::new(),
-                        }),
-                        Some(bgra),
-                    )
-                }
+                (None, Some(bgra)) => (
+                    Arc::new(ScreenshotPixels::LazyFromBgra {
+                        bgra: BgraBacking::Owned(bgra),
+                        rgba: OnceLock::new(),
+                    }),
+                    None,
+                ),
                 #[cfg(not(target_os = "macos"))]
                 (None, _) => unreachable!("non-macOS capture always yields RGBA"),
                 #[cfg(target_os = "macos")]

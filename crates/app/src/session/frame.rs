@@ -51,6 +51,27 @@ pub fn render_bgra(bgra: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))
 }
 
+struct SharedRenderImage(Arc<RenderImage>);
+
+impl snapit_capture::SharedBgra for SharedRenderImage {
+    fn dimensions(&self) -> (u32, u32) {
+        let size = self.0.size(0);
+        (size.width.0.max(0) as u32, size.height.0.max(0) as u32)
+    }
+
+    fn as_bgra_bytes(&self) -> &[u8] {
+        self.0.as_bytes(0).unwrap_or(&[])
+    }
+}
+
+/// Build a GPUI `RenderImage` for `shot`, transferring its BGRA pixels with
+/// zero copy when capture already produced BGRA.
+pub fn render_shot(shot: &mut Screenshot) -> Arc<RenderImage> {
+    shot.share_bgra(|bgra| Arc::new(SharedRenderImage(render_bgra(bgra))))
+        .map(|shared| Arc::clone(&shared.0))
+        .unwrap_or_else(|| render_image(shot.image()))
+}
+
 #[cfg(test)]
 pub(super) fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     debug_assert_eq!(src.len(), dst.len());

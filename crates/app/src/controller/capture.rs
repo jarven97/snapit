@@ -161,10 +161,7 @@ impl Controller {
             let frames = shots
                 .into_iter()
                 .map(|mut shot| {
-                    let image = shot
-                        .take_bgra()
-                        .map(session::render_bgra)
-                        .unwrap_or_else(|| session::render_image(shot.image()));
+                    let image = session::render_shot(&mut shot);
                     session::CapturedFrame::new(shot, image)
                 })
                 .collect::<Vec<_>>();
@@ -430,15 +427,30 @@ impl Controller {
                     .ok();
                 continue;
             }
+            kept.push(overlay);
+        }
+        let key_slot = {
+            let sess = session.read(cx);
+            let mouse_display = crate::overlay::mouse_display_id();
+            mouse_display
+                .and_then(|display_id| {
+                    kept.iter().find_map(|overlay| {
+                        let frame = sess.frame(overlay.slot)?;
+                        (frame.monitor_id() == display_id).then_some(overlay.slot)
+                    })
+                })
+                .or_else(|| kept.first().map(|overlay| overlay.slot))
+        };
+        for overlay in &kept {
+            let make_key = Some(overlay.slot) == key_slot;
             overlay
                 .window
                 .update(cx, |_, window, cx| {
                     overlay
                         .view
-                        .update(cx, |view, cx| view.activate(window, cx));
+                        .update(cx, |view, cx| view.activate(make_key, window, cx));
                 })
                 .ok();
-            kept.push(overlay);
         }
         #[cfg(not(target_os = "macos"))]
         cx.activate(true);

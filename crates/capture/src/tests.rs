@@ -153,3 +153,54 @@ fn pq_encoding_matches_reference_levels() {
         assert!((code - expected).abs() < 0.001, "{nits} nits -> {code}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn share_bgra_transfers_buffer_without_copy_and_lazily_converts_rgba() {
+    struct TestSharedBgra(RgbaImage);
+
+    impl SharedBgra for TestSharedBgra {
+        fn dimensions(&self) -> (u32, u32) {
+            self.0.dimensions()
+        }
+
+        fn as_bgra_bytes(&self) -> &[u8] {
+            self.0.as_raw()
+        }
+    }
+
+    // BGRA bytes for one pixel: B=10, G=20, R=30, A=255.
+    let bgra = RgbaImage::from_raw(1, 1, vec![10, 20, 30, 255]).unwrap();
+    let original_ptr = bgra.as_raw().as_ptr();
+    let mut shot = Screenshot {
+        monitor: MonitorInfo {
+            id: 1,
+            name: "test".into(),
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            scale_factor: 1.0,
+            is_primary: true,
+        },
+        pixels: Arc::new(ScreenshotPixels::LazyFromBgra {
+            bgra: BgraBacking::Owned(bgra),
+            rgba: OnceLock::new(),
+        }),
+        hdr: None,
+        bgra: None,
+        windows: Vec::new(),
+    };
+
+    let shared = shot
+        .share_bgra(|owned| Arc::new(TestSharedBgra(owned)))
+        .expect("lazy BGRA screenshot should share its buffer");
+    // Same underlying allocation: zero-copy transfer.
+    assert_eq!(shared.0.as_raw().as_ptr(), original_ptr);
+
+    // Background warmer converts from the shared BGRA buffer into RGBA.
+    let warmer = shot.warm_rgba_task().expect("RGBA should still be lazy");
+    warmer.run();
+    assert!(shot.warm_rgba_task().is_none());
+    assert_eq!(shot.image().get_pixel(0, 0).0, [30, 20, 10, 255]);
+}

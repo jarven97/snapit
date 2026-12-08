@@ -89,13 +89,22 @@ fn pack_strided_rows(src: &[u8], dst: &mut Vec<u8>, row_bytes: usize, height: us
     }
 }
 
-pub(crate) fn bgra_to_rgba_image(bgra: &RgbaImage) -> RgbaImage {
-    let (width, height) = bgra.dimensions();
-    let src = bgra.as_raw();
+pub(crate) fn bgra_bytes_to_rgba_image(width: u32, height: u32, src: &[u8]) -> RgbaImage {
     let mut pixels = vec![0u8; src.len()];
-    bgra_to_rgba(src, &mut pixels, width as usize, height as usize, width as usize * 4);
+    bgra_to_rgba(
+        src,
+        &mut pixels,
+        width as usize,
+        height as usize,
+        width as usize * 4,
+    );
     RgbaImage::from_raw(width, height, pixels)
         .expect("RGBA buffer is the same length as the BGRA source")
+}
+
+pub(crate) fn bgra_to_rgba_image(bgra: &RgbaImage) -> RgbaImage {
+    let (width, height) = bgra.dimensions();
+    bgra_bytes_to_rgba_image(width, height, bgra.as_raw())
 }
 
 pub(crate) fn bgra_to_rgba_in_place(mut bgra: RgbaImage) -> RgbaImage {

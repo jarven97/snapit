@@ -20,7 +20,7 @@ use crate::annotate::Layer;
 pub use self::annotate_ops::AnnotationPick;
 pub use self::export::CropKey;
 pub use self::frame::{
-    CapturedFrame, SessionFrame, SessionSlot, capture_shots, render_bgra, render_image,
+    CapturedFrame, SessionFrame, SessionSlot, capture_shots, render_image, render_shot,
 };
 pub use self::selection::{ResizeHandle, Selection};
 
