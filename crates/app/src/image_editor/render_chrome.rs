@@ -582,6 +582,17 @@ impl ImageEditorView {
                                     });
                                 })
                             },
+                            current_mosaic_style: self.annotations.mosaic_style(),
+                            on_select_mosaic_style: {
+                                let mosaic_view = arrow_view.clone();
+                                Box::new(move |style, _, _, cx| {
+                                    mosaic_view.update(cx, |this, cx| {
+                                        this.annotations.set_mosaic_style(style);
+                                        this.persist_defaults(cx);
+                                        cx.notify();
+                                    });
+                                })
+                            },
                             current_path: self.annotations.arrow_path(),
                             on_select_path: {
                                 let path_view = arrow_view;

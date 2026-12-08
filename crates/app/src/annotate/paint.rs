@@ -12,7 +12,8 @@ use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
 use super::mosaic::*;
-use super::{HANDLE_SIZE, Layer, Shape, Style, aabb, utf16_range_to_byte};
+use super::mosaic_blur::mosaic_styled_blocks;
+use super::{HANDLE_SIZE, Layer, Shape, Style, utf16_range_to_byte};
 
 pub(crate) fn paint_layer(
     layer: &Layer,
@@ -188,9 +189,15 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     color,
                 );
             }
-            Shape::Mosaic { from, to, style } => {
+            Shape::Mosaic {
+                from,
+                to,
+                points,
+                mosaic_style,
+                style,
+            } => {
                 if let Some(source) = source {
-                    let (x, y, w, h) = aabb(*from, *to);
+                    let (x, y, w, h) = shape.bounds();
                     let left = x.max(clip[0]);
                     let top = y.max(clip[1]);
                     let right = (x + w).min(clip[2]);
@@ -199,9 +206,27 @@ pub(crate) fn paint_layer_zoomed_clipped(
                         continue;
                     }
                     let clip_band = quantize_mosaic_clip(clip);
-                    let key = MosaicKey::new(ix, *from, *to, style.size, scale, clip_band, source);
+                    let key = MosaicKey::new_styled(
+                        ix,
+                        *from,
+                        *to,
+                        points,
+                        *mosaic_style as u8,
+                        style.size,
+                        scale,
+                        clip_band,
+                        source,
+                    );
                     let blocks = mosaics.blocks(key, || {
-                        mosaic_blocks(*from, *to, style.size, source, clip_band)
+                        mosaic_styled_blocks(
+                            *from,
+                            *to,
+                            points,
+                            *mosaic_style,
+                            style.size,
+                            source,
+                            clip_band,
+                        )
                     });
                     paint_gpui_mosaic_zoomed(window, origin, &blocks, zoom);
                 }

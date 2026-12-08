@@ -291,6 +291,61 @@ fn deserialize_pen_style<'de, D: serde::Deserializer<'de>>(
     Ok(PenStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual & interaction style for mosaic / redaction annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MosaicStyle {
+    /// Rectangular pixel-block mosaic.
+    #[default]
+    PixelRect,
+    /// Rectangular Gaussian-like smooth blur.
+    BlurRect,
+    /// Freehand brush pixel-block mosaic.
+    PixelBrush,
+    /// Freehand brush smooth blur.
+    BlurBrush,
+}
+
+impl MosaicStyle {
+    pub const ALL: [Self; 4] = [
+        Self::PixelRect,
+        Self::BlurRect,
+        Self::PixelBrush,
+        Self::BlurBrush,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PixelRect => "pixelrect",
+            Self::BlurRect => "blurrect",
+            Self::PixelBrush => "pixelbrush",
+            Self::BlurBrush => "blurbrush",
+        }
+    }
+
+    pub const fn is_brush(self) -> bool {
+        matches!(self, Self::PixelBrush | Self::BlurBrush)
+    }
+
+    pub const fn is_blur(self) -> bool {
+        matches!(self, Self::BlurRect | Self::BlurBrush)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_mosaic_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<MosaicStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(MosaicStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -415,6 +470,8 @@ pub struct AnnotationConfig {
     pub pen_style: PenStyle,
     #[serde(default = "default_mosaic")]
     pub mosaic: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_mosaic_style")]
+    pub mosaic_style: MosaicStyle,
     #[serde(default = "default_text")]
     pub text: AnnotationStyle,
     #[serde(default = "default_step")]
@@ -536,6 +593,7 @@ impl AnnotationConfig {
         self.pen = defaults.pen;
         self.pen_style = defaults.pen_style;
         self.mosaic = defaults.mosaic;
+        self.mosaic_style = defaults.mosaic_style;
         self.text = defaults.text;
         self.step = defaults.step;
     }
@@ -555,6 +613,7 @@ impl Default for AnnotationConfig {
             pen: style(AnnotationTool::Pen),
             pen_style: PenStyle::default(),
             mosaic: style(AnnotationTool::Mosaic),
+            mosaic_style: MosaicStyle::default(),
             text: style(AnnotationTool::Text),
             step: style(AnnotationTool::Step),
             toolbar_order: default_toolbar_order(),

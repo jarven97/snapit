@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use snapit_store::{ArrowPath, ArrowStyle, LineStyle, PenStyle, RectStyle};
+use snapit_store::{ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle};
 
 use super::shape::{EditStart, Handle, Handles, Shape, Style, clamp_shift, rebuild_shifted};
 use super::{HISTORY_LIMIT, Layer, ShapeShift};
@@ -182,6 +182,56 @@ impl Layer {
             }) = self.draft.as_mut()
             {
                 *slot = pen_style;
+            }
+        }
+    }
+
+    pub fn mosaic_style(&self) -> MosaicStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Mosaic { mosaic_style, .. }) => *mosaic_style,
+            _ => self.defaults.mosaic_style,
+        }
+    }
+
+    pub fn set_mosaic_style(&mut self, mosaic_style: MosaicStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Mosaic {
+                mosaic_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == mosaic_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Mosaic {
+                    from,
+                    to,
+                    points,
+                    mosaic_style: slot,
+                    ..
+                }) = self.selected_mut()
+                {
+                    if mosaic_style.is_brush() && points.is_empty() {
+                        points.push(*from);
+                        points.push(*to);
+                    } else if !mosaic_style.is_brush() && !points.is_empty() {
+                        let (x, y, w, h) = super::arrow::points_aabb(points);
+                        *from = [x, y];
+                        *to = [x + w, y + h];
+                        points.clear();
+                    }
+                    *slot = mosaic_style;
+                }
+            }
+        } else {
+            self.defaults.mosaic_style = mosaic_style;
+            if let Some(Shape::Mosaic {
+                mosaic_style: slot,
+                ..
+            }) = self.draft.as_mut()
+            {
+                *slot = mosaic_style;
             }
         }
     }

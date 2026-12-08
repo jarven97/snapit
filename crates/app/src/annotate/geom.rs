@@ -8,16 +8,6 @@ pub(super) fn aabb(from: [f32; 2], to: [f32; 2]) -> (f32, f32, f32, f32) {
     (x, y, (from[0] - to[0]).abs(), (from[1] - to[1]).abs())
 }
 
-pub(super) fn scaled_aabb(from: [f32; 2], to: [f32; 2], scale: f32) -> (i32, i32, u32, u32) {
-    let (x, y, w, h) = aabb(from, to);
-    (
-        (x * scale).round() as i32,
-        (y * scale).round() as i32,
-        (w * scale).round().max(1.0) as u32,
-        (h * scale).round().max(1.0) as u32,
-    )
-}
-
 pub(super) fn span(from: [f32; 2], to: [f32; 2]) -> (f32, f32) {
     ((from[0] - to[0]).abs(), (from[1] - to[1]).abs())
 }

@@ -17,7 +17,7 @@ use gpui_kit::{
     SharedString, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, PenStyle, RectStyle, Tool};
+use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, Tool};
 
 use super::toolbar_divider;
 
@@ -26,6 +26,7 @@ pub type RectStyleHandler = Box<dyn Fn(RectStyle, &ClickEvent, &mut Window, &mut
 pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type PenStyleHandler = Box<dyn Fn(PenStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type MosaicStyleHandler = Box<dyn Fn(MosaicStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
@@ -37,6 +38,8 @@ pub struct ArrowStyleControls {
     pub on_select_line_style: LineStyleHandler,
     pub current_pen_style: PenStyle,
     pub on_select_pen_style: PenStyleHandler,
+    pub current_mosaic_style: MosaicStyle,
+    pub on_select_mosaic_style: MosaicStyleHandler,
     pub current_path: ArrowPath,
     pub on_select_path: ArrowPathHandler,
 }
@@ -91,6 +94,16 @@ pub(super) fn pen_style_label(style: PenStyle) -> String {
     t!(key).to_string()
 }
 
+pub(super) fn mosaic_style_label(style: MosaicStyle) -> String {
+    let key = match style {
+        MosaicStyle::PixelRect => "overlay.mosaic.style.pixel_rect",
+        MosaicStyle::BlurRect => "overlay.mosaic.style.blur_rect",
+        MosaicStyle::PixelBrush => "overlay.mosaic.style.pixel_brush",
+        MosaicStyle::BlurBrush => "overlay.mosaic.style.blur_brush",
+    };
+    t!(key).to_string()
+}
+
 pub(super) fn arrow_path_toggle_label(path: ArrowPath) -> String {
     let key = match path {
         ArrowPath::Curve => "overlay.arrow.path.toggle_curve",
@@ -127,10 +140,14 @@ pub fn render_annotation_style_bar(
     let show_arrow_style = active_tool == Tool::Arrow;
     let show_line_style = active_tool == Tool::Line;
     let show_pen_style = active_tool == Tool::Pen;
+    let show_mosaic_style = active_tool == Tool::Mosaic;
     let show_path_toggle = matches!(active_tool, Tool::Arrow | Tool::Line);
-    let arrow_controls = matches!(active_tool, Tool::Rect | Tool::Arrow | Tool::Line | Tool::Pen)
-        .then_some(arrow_controls)
-        .flatten();
+    let arrow_controls = matches!(
+        active_tool,
+        Tool::Rect | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Mosaic
+    )
+    .then_some(arrow_controls)
+    .flatten();
     let icon_color = theme.popover_foreground.to_rgb();
 
     h_flex()
@@ -506,11 +523,95 @@ pub fn render_annotation_style_bar(
                 row
             });
 
+            let current_mosaic_style = controls.current_mosaic_style;
+            let on_select_mosaic_style = Rc::new(controls.on_select_mosaic_style);
+            let current_mosaic_label = mosaic_style_label(current_mosaic_style);
+            let mosaic_trigger_preview = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    annotate::paint_mosaic_style_preview(
+                        window,
+                        bounds,
+                        current_mosaic_style,
+                        icon_color,
+                    );
+                },
+            )
+            .w(px(18.))
+            .h(px(14.));
+            let mosaic_trigger = Button::new(SharedString::from(format!(
+                "{id_prefix}-mosaic-style-btn"
+            )))
+            .small()
+            .ghost()
+            .compact()
+            .dropdown_caret(true)
+            .tooltip(current_mosaic_label.clone())
+            .accessibility_label(current_mosaic_label)
+            .child(mosaic_trigger_preview);
+
+            let mosaic_popover = Popover::new(SharedString::from(format!(
+                "{id_prefix}-mosaic-style-popover"
+            )))
+            .p_1()
+            .trigger(mosaic_trigger)
+            .content(move |_, _, cx| {
+                let popover_entity = cx.entity().clone();
+                let item_icon_color = cx.theme().popover_foreground.to_rgb();
+                let mut grid = v_flex()
+                    .gap_0p5()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for row_styles in MosaicStyle::ALL.chunks(2) {
+                    let mut row = h_flex().gap_0p5().items_center();
+                    for &style in row_styles {
+                        let on_select = on_select_mosaic_style.clone();
+                        let popover_entity = popover_entity.clone();
+                        let label = mosaic_style_label(style);
+                        let selected = current_mosaic_style == style;
+                        let preview = canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                annotate::paint_mosaic_style_preview(
+                                    window,
+                                    bounds,
+                                    style,
+                                    item_icon_color,
+                                );
+                            },
+                        )
+                        .w(px(24.))
+                        .h(px(16.))
+                        .flex_none();
+                        row = row.child(
+                            Button::new(SharedString::from(format!(
+                                "{id_prefix}-mosaic-{}",
+                                style.as_str()
+                            )))
+                            .small()
+                            .ghost()
+                            .compact()
+                            .selected(selected)
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .child(preview)
+                            .on_click(move |event, window, cx| {
+                                on_select(style, event, window, cx);
+                                popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                            }),
+                        );
+                    }
+                    grid = grid.child(row);
+                }
+                grid
+            });
+
             this.child(toolbar_divider(theme))
                 .when(show_rect_style, |this| this.child(rect_popover))
                 .when(show_arrow_style, |this| this.child(arrow_popover))
                 .when(show_line_style, |this| this.child(line_popover))
                 .when(show_pen_style, |this| this.child(pen_popover))
+                .when(show_mosaic_style, |this| this.child(mosaic_popover))
                 .when(show_path_toggle, |this| this.child(path_button))
         })
         .when_some(on_delete, |this, on_delete| {

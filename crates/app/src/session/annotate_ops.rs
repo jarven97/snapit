@@ -85,6 +85,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_mosaic_style(
+        &mut self,
+        mosaic_style: annotate::MosaicStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_mosaic_style(mosaic_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,

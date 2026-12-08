@@ -6,7 +6,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, PenStyle, RectStyle};
+pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle};
 use snapit_store::AnnotationConfig;
 
 mod arrow;
@@ -14,8 +14,10 @@ mod arrow;
 use arrow::*;
 mod edit;
 mod geom;
+mod handles;
 mod line;
 mod mosaic;
+mod mosaic_blur;
 pub(crate) use mosaic::{MosaicCache, MosaicSource};
 mod paint;
 mod paint_arrow;
@@ -28,13 +30,14 @@ mod tests;
 
 pub use paint::draft_text_bounds_for_range;
 pub(crate) use line::paint_line_style_preview;
+pub(crate) use mosaic_blur::paint_mosaic_style_preview;
 pub(crate) use rect::paint_rect_style_preview;
 pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped, paint_pen_style_preview};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
 use edit::utf16_range_to_byte;
-use geom::{aabb, constrain_angle_45, constrain_square, length, scaled_aabb};
-use shape::MAX_HANDLES;
+use geom::{aabb, constrain_angle_45, constrain_square, length};
+use handles::MAX_HANDLES;
 pub use shape::{EditStart, Handle, Shape, Style, Tool};
 pub(crate) use raster::{bake_strip, shift_shapes};
 
@@ -367,9 +370,17 @@ impl Layer {
                 })
             }
             Tool::Mosaic => {
+                let mosaic_style = self.defaults.mosaic_style;
+                let points = if mosaic_style.is_brush() {
+                    vec![p]
+                } else {
+                    Vec::new()
+                };
                 self.draft = Some(Shape::Mosaic {
                     from: p,
                     to: p,
+                    points,
+                    mosaic_style,
                     style,
                 })
             }
@@ -409,12 +420,33 @@ impl Layer {
             self.arrow_dragged = true;
         }
         match self.draft.as_mut() {
-            Some(Shape::Rect { from, to, .. } | Shape::Mosaic { from, to, .. }) => {
+            Some(Shape::Rect { from, to, .. }) => {
                 *to = if constrain {
                     constrain_square(*from, [x, y])
                 } else {
                     [x, y]
                 };
+            }
+            Some(Shape::Mosaic {
+                from,
+                to,
+                points,
+                mosaic_style,
+                ..
+            }) => {
+                if mosaic_style.is_brush() {
+                    let p = [x, y];
+                    if points.last().is_none_or(|last| length(*last, p) >= 2.0) {
+                        points.push(p);
+                    }
+                    *to = p;
+                } else {
+                    *to = if constrain {
+                        constrain_square(*from, [x, y])
+                    } else {
+                        [x, y]
+                    };
+                }
             }
             Some(
                 Shape::Arrow { from, to, bends, .. } | Shape::Line { from, to, bends, .. },

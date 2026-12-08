@@ -187,9 +187,12 @@ pub(super) struct MosaicKey {
     pixels_per_logical_unit: i64,
     source_origin: [i64; 2],
     stamp: u64,
+    style_tag: u8,
+    points_hash: u64,
 }
 
 impl MosaicKey {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new(
         index: usize,
         from: [f32; 2],
@@ -199,8 +202,31 @@ impl MosaicKey {
         clip: [f32; 4],
         source: MosaicSource<'_>,
     ) -> Self {
+        Self::new_styled(index, from, to, &[], 0, block, scale, clip, source)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_styled(
+        index: usize,
+        from: [f32; 2],
+        to: [f32; 2],
+        points: &[[f32; 2]],
+        style_tag: u8,
+        block: f32,
+        scale: f32,
+        clip: [f32; 4],
+        source: MosaicSource<'_>,
+    ) -> Self {
         let (x, y, w, h) = aabb(from, to);
         let quantise = |value: f32| (f64::from(value) * 1000.0).round() as i64;
+        let mut hash = points.len() as u64;
+        for pt in points {
+            hash = hash
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(quantise(pt[0]) as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(quantise(pt[1]) as u64);
+        }
         Self {
             index,
             geometry: [quantise(x), quantise(y), quantise(w), quantise(h)],
@@ -215,6 +241,8 @@ impl MosaicKey {
             pixels_per_logical_unit: quantise(source.pixels_per_logical_unit),
             source_origin: [quantise(source.origin[0]), quantise(source.origin[1])],
             stamp: source.stamp,
+            style_tag,
+            points_hash: hash,
         }
     }
 }

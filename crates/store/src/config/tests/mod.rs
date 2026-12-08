@@ -167,6 +167,19 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     }
     let unknown_pen = Config::from_toml("[annotations]\npen_style = \"spray\"\n").unwrap();
     assert_eq!(unknown_pen.annotations.pen_style, PenStyle::Normal);
+
+    for style in MosaicStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.mosaic_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.mosaic_style, style);
+    }
+    let unknown_mosaic = Config::from_toml("[annotations]\nmosaic_style = \"swirl\"\n").unwrap();
+    assert_eq!(
+        unknown_mosaic.annotations.mosaic_style,
+        MosaicStyle::PixelRect
+    );
 }
 
 #[test]

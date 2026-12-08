@@ -17,6 +17,8 @@ fn hdr_mosaic_averages_linear_samples() {
         &[Shape::Mosaic {
             from: [0.0, 0.0],
             to: [2.0, 2.0],
+            points: Vec::new(),
+            mosaic_style: MosaicStyle::PixelRect,
             style: Style {
                 color: 0,
                 size: 2.0,
@@ -458,6 +460,8 @@ fn bake_mosaic_is_block_average_not_a_blur() {
         &[Shape::Mosaic {
             from: [0.0, 0.0],
             to: [24.0, 24.0],
+            points: Vec::new(),
+            mosaic_style: MosaicStyle::PixelRect,
             style: Style::from_config(AnnotationTool::Mosaic.default_style()),
         }],
         1.0,
@@ -562,6 +566,8 @@ fn strip_bake_matches_full_bake_at_retina_scale() {
         Shape::Mosaic {
             from: [4.0, 70.0],
             to: [30.0, 100.0],
+            points: Vec::new(),
+            mosaic_style: MosaicStyle::PixelRect,
             style: Style {
                 color: 0,
                 size: 4.0,
@@ -591,6 +597,8 @@ fn strip_bake_keeps_mosaic_blocks_whole_across_boundaries() {
     let shapes = [Shape::Mosaic {
         from: [4.0, 20.0],
         to: [30.0, 100.0],
+        points: Vec::new(),
+        mosaic_style: MosaicStyle::PixelRect,
         style: Style::default(),
     }];
     let mut full = source.clone();
