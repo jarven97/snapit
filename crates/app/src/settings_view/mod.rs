@@ -213,7 +213,7 @@ impl SettingsView {
             initial_page,
             selection_epoch: 0,
             preview_tool,
-            preview_style_open: true,
+            preview_style_open: false,
             preview_more_open: false,
             preview_color_picker,
             preview_size_sliders,

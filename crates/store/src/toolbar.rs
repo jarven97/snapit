@@ -168,10 +168,6 @@ impl<'de> Deserialize<'de> for ToolbarSlot {
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarConfig {
@@ -182,7 +178,7 @@ pub struct ToolbarConfig {
     pub slots: Vec<ToolbarSlot>,
     #[serde(default, deserialize_with = "deserialize_toolbar_overflow")]
     pub hidden: Vec<ToolbarItem>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_more: bool,
 }
 
@@ -191,7 +187,7 @@ impl Default for ToolbarConfig {
         Self {
             slots: default_toolbar_slots(),
             hidden: Vec::new(),
-            show_more: true,
+            show_more: false,
         }
     }
 }
@@ -597,8 +593,8 @@ mod tests {
         assert!(config.capture.toolbar.hide_item_at(scroll_ix));
         assert!(config.capture.toolbar.hidden.contains(&ToolbarItem::Scroll));
 
-        config.capture.toolbar.set_show_more(false);
-        assert!(!config.capture.toolbar.show_more);
+        config.capture.toolbar.set_show_more(true);
+        assert!(config.capture.toolbar.show_more);
         assert!(!config.capture.toolbar.is_default());
 
         let encoded = config.to_toml().unwrap();

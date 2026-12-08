@@ -322,20 +322,7 @@ fn toolbar_two_block_drag_and_drop_rules_reorder_hide_restore_and_group() {
     assert_eq!(tb.slots[1], ToolbarSlot::Item(ToolbarItem::Copy));
     assert!(tb.hidden.is_empty());
 
-    // Dragging More to bottom pool disables show_more; dragging it back enables and places it.
-    let more_ix = tb
-        .slots
-        .iter()
-        .position(|slot| *slot == ToolbarSlot::More)
-        .unwrap();
-    assert!(apply_drop_on_pool(
-        &mut tb,
-        ToolbarDragPayload::ToolbarSlot {
-            slot_ix: more_ix,
-            slot: ToolbarSlot::More,
-        },
-        None,
-    ));
+    // Dragging More from bottom pool enables show_more and places it; dragging it back disables it.
     assert!(!tb.show_more);
     assert!(apply_drop_on_top(
         &mut tb,
@@ -345,6 +332,15 @@ fn toolbar_two_block_drag_and_drop_rules_reorder_hide_restore_and_group() {
     ));
     assert!(tb.show_more);
     assert_eq!(tb.slots[2], ToolbarSlot::More);
+    assert!(apply_drop_on_pool(
+        &mut tb,
+        ToolbarDragPayload::ToolbarSlot {
+            slot_ix: 2,
+            slot: ToolbarSlot::More,
+        },
+        None,
+    ));
+    assert!(!tb.show_more);
 
     // Dragging NewDivider onto slot 1 inserts divider before slot 1; trailing divider is ignored.
     let end_ix = tb.slots.len();
