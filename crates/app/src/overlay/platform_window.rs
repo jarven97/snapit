@@ -369,23 +369,105 @@ pub(super) mod macos_window {
         }
     }
 
-    /// 把窗口即刻置前并设为 key。GPUI 的 `activate_window` 把激活交给异步执行器，
-    /// 预建的透明浮层在冻结帧写入后才需要接收键盘；同步置前保证首帧就带键焦点，
-    /// 不会在 App 激活与渲染之间丢按键。alpha 恢复为 1 时才真正可见。
-    pub fn reveal(window: &mut Window) {
-        let Some(native_window) = native_window(window) else {
+    /// Returns the `CGDirectDisplayID` currently containing the mouse cursor,
+    /// so dual-monitor activation only focuses the active display's overlay.
+    pub fn mouse_display_id() -> Option<u32> {
+        use objc2_foundation::{NSNumber, NSPoint, NSString};
+
+        let event_class = AnyClass::get(c"NSEvent")?;
+        let screen_class = AnyClass::get(c"NSScreen")?;
+        unsafe {
+            let loc: NSPoint = msg_send![event_class, mouseLocation];
+            let screens: *mut AnyObject = msg_send![screen_class, screens];
+            if screens.is_null() {
+                return None;
+            }
+            let count: usize = msg_send![screens, count];
+            let key = NSString::from_str("NSScreenNumber");
+            for index in 0..count {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                let frame: NSRect = msg_send![screen, frame];
+                let inside = loc.x >= frame.origin.x
+                    && loc.x < frame.origin.x + frame.size.width
+                    && loc.y >= frame.origin.y
+                    && loc.y < frame.origin.y + frame.size.height;
+                if !inside {
+                    continue;
+                }
+                let desc: *mut AnyObject = msg_send![screen, deviceDescription];
+                if desc.is_null() {
+                    continue;
+                }
+                let number: *mut NSNumber = msg_send![desc, objectForKey: &*key];
+                if !number.is_null() {
+                    return Some((*number).unsignedIntValue());
+                }
+            }
+            None
+        }
+    }
+
+    /// 触发单次同步 `displayLayer:`（GPUI 内部以 `presentsWithTransaction = true`
+    /// 同步完成首帧绘制并提交到当前 CoreAnimation 事务），随即在同一事务中把窗口
+    /// 恢复为可见，既避免首帧黑屏，又省去原先等待第二帧重绘与 VSync 的额外耗时。
+    /// 多屏场景仅对鼠标所在屏执行 `activate_app_single_window` 与 `makeKeyAndOrderFront`，
+    /// 副屏只 `orderFront`，避免双窗重复激活与互相抢焦点。
+    pub fn present_and_reveal(
+        window: &Window,
+        make_key: bool,
+        asked: std::time::Instant,
+        cx: &mut App,
+    ) {
+        let Some((native_view, native_window)) = native_view_and_window(window) else {
             return;
         };
-        activate_app_single_window();
-        unsafe {
-            let _: () = msg_send![native_window, setLevel: super::super::OVERLAY_WINDOW_LEVEL];
-            let _: () = msg_send![native_window, setAlphaValue: 1.0f64];
-            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::NO];
-            let _: () = msg_send![
-                native_window,
-                makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
-            ];
-        }
+        let (retained_view, retained_window) = unsafe {
+            (
+                Retained::retain(native_view).expect("live overlay view"),
+                Retained::retain(native_window).expect("live overlay window"),
+            )
+        };
+        cx.foreground_executor()
+            .spawn(async move {
+                let view_ptr = Retained::as_ptr(&retained_view).cast_mut();
+                let window_ptr = Retained::as_ptr(&retained_window).cast_mut();
+                unsafe {
+                    let delegate: *mut AnyObject = msg_send![window_ptr, delegate];
+                    let attached_window: *mut AnyObject = msg_send![view_ptr, window];
+                    if delegate.is_null() || attached_window != window_ptr {
+                        return;
+                    }
+                    let _: () = msg_send![
+                        view_ptr,
+                        displayLayer: std::ptr::null_mut::<AnyObject>()
+                    ];
+                    let presented = asked.elapsed();
+                    let showing = std::time::Instant::now();
+                    let _: () =
+                        msg_send![window_ptr, setLevel: super::super::OVERLAY_WINDOW_LEVEL];
+                    let _: () = msg_send![window_ptr, setAlphaValue: 1.0f64];
+                    let _: () = msg_send![window_ptr, setIgnoresMouseEvents: Bool::NO];
+                    if make_key {
+                        activate_app_single_window();
+                        let _: () = msg_send![
+                            window_ptr,
+                            makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
+                        ];
+                    } else {
+                        let _: () = msg_send![
+                            window_ptr,
+                            orderFront: std::ptr::null_mut::<AnyObject>()
+                        ];
+                    }
+                    log::info!(
+                        target: "timing",
+                        "overlay reveal: presented {:.1} ms after activate, reveal {:.1} ms (make_key={make_key})",
+                        presented.as_secs_f64() * 1e3,
+                        showing.elapsed().as_secs_f64() * 1e3
+                    );
+                }
+            })
+            .detach();
     }
 
     /// 1. 替换 `GPUIPanel` 的 `constrainFrameRect:toScreen:`：GPUI 把浮层建成 titled

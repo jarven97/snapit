@@ -173,6 +173,18 @@ pub fn pre_place(window: &mut Window, cx: &mut App) {
     macos_window::pre_place(window, cx);
 }
 
+/// 返回当前鼠标所在的显示器 ID（仅 macOS），用于双屏唤醒时仅聚焦鼠标所在屏。
+pub fn mouse_display_id() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::mouse_display_id()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// 记录当前最前方的其它应用 PID（当 SnapIt 自身不是最前应用时）。
 pub fn frontmost_other_app() -> Option<i32> {
     #[cfg(target_os = "macos")]
@@ -518,28 +530,21 @@ impl OverlayView {
         }
     }
 
-    /// Reveal the window once its frame is ready, with keyboard focus.
-    pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reveal the window once its frame is ready, with keyboard focus when
+    /// `make_key` is set.
+    pub fn activate(&mut self, make_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
         {
-            // 预建时窗口是零 alpha、还没有画过冻结帧；这时直接恢复 alpha 会先露出
-            // 未渲染图层的黑色，等 GPUI 再画一帧才正常。等首帧合成完再置前。
             let asked = Instant::now();
-            after_presented_frame(window, cx, move |window, _| {
-                let showing = Instant::now();
-                macos_window::reveal(window);
-                window.activate_window();
-                log::info!(
-                    target: "timing",
-                    "overlay reveal: presented {:.1} ms after activate, reveal+activate {:.1} ms",
-                    asked.elapsed().as_secs_f64() * 1e3,
-                    showing.elapsed().as_secs_f64() * 1e3
-                );
-            });
+            macos_window::present_and_reveal(window, make_key, asked, cx);
         }
         #[cfg(not(target_os = "macos"))]
-        window.activate_window();
+        {
+            if make_key {
+                window.activate_window();
+            }
+        }
     }
 
     /// Turn the overlay into the live recording indicator: drop the frozen
