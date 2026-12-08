@@ -220,6 +220,7 @@ fn crop_and_shift_preserves_full_uncropped_image_and_unannotated_hdr() {
         from: [2.0, 2.0],
         to: [8.0, 8.0],
         bends: Vec::new(),
+        line_style: crate::annotate::LineStyle::Solid,
         arrow_path: crate::annotate::ArrowPath::Curve,
         style: Style::default(),
     }];

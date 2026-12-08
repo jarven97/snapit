@@ -58,6 +58,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_line_style(
+        &mut self,
+        line_style: annotate::LineStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_line_style(line_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,

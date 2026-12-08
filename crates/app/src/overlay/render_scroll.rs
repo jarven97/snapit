@@ -197,6 +197,23 @@ impl OverlayView {
                             });
                         })
                     },
+                    current_line_style: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::LineStyle::Solid, Layer::line_style),
+                    on_select_line_style: {
+                        let line_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            line_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_line_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                     current_path: controller
                         .read(cx)
                         .scroll_annotations()

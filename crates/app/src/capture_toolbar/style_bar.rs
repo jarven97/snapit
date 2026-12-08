@@ -17,17 +17,20 @@ use gpui_kit::{
     SharedString, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, ArrowPath, ArrowStyle, Tool};
+use crate::annotate::{self, ArrowPath, ArrowStyle, LineStyle, Tool};
 
 use super::toolbar_divider;
 
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowStyleHandler = Box<dyn Fn(ArrowStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
+pub type LineStyleHandler = Box<dyn Fn(LineStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
     pub current: ArrowStyle,
     pub on_select: ArrowStyleHandler,
+    pub current_line_style: LineStyle,
+    pub on_select_line_style: LineStyleHandler,
     pub current_path: ArrowPath,
     pub on_select_path: ArrowPathHandler,
 }
@@ -43,6 +46,20 @@ pub(super) fn arrow_style_label(style: ArrowStyle) -> String {
         ArrowStyle::Dot => "overlay.arrow.style.dot",
         ArrowStyle::Double => "overlay.arrow.style.double",
         ArrowStyle::HollowDouble => "overlay.arrow.style.hollow_double",
+    };
+    t!(key).to_string()
+}
+
+pub(super) fn line_style_label(style: LineStyle) -> String {
+    let key = match style {
+        LineStyle::Solid => "overlay.line.style.solid",
+        LineStyle::Dashed => "overlay.line.style.dashed",
+        LineStyle::Dotted => "overlay.line.style.dotted",
+        LineStyle::DashDot => "overlay.line.style.dash_dot",
+        LineStyle::Double => "overlay.line.style.double",
+        LineStyle::DotEnds => "overlay.line.style.dot_ends",
+        LineStyle::BarEnds => "overlay.line.style.bar_ends",
+        LineStyle::Wavy => "overlay.line.style.wavy",
     };
     t!(key).to_string()
 }
@@ -80,6 +97,7 @@ pub fn render_annotation_style_bar(
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
     let show_arrow_style = active_tool == Tool::Arrow;
+    let show_line_style = active_tool == Tool::Line;
     let arrow_controls = matches!(active_tool, Tool::Arrow | Tool::Line)
         .then_some(arrow_controls)
         .flatten();
@@ -187,6 +205,92 @@ pub fn render_annotation_style_bar(
                 list
             });
 
+            let current_line_style = controls.current_line_style;
+            let on_select_line_style = Rc::new(controls.on_select_line_style);
+            let current_line_label = line_style_label(current_line_style);
+            let line_trigger_preview = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    annotate::paint_line_style_preview(
+                        window,
+                        bounds,
+                        current_line_style,
+                        icon_color,
+                    );
+                },
+            )
+            .w(px(18.))
+            .h(px(14.));
+            let line_trigger = Button::new(SharedString::from(format!(
+                "{id_prefix}-line-style-btn"
+            )))
+            .small()
+            .ghost()
+            .compact()
+            .dropdown_caret(true)
+            .tooltip(current_line_label.clone())
+            .accessibility_label(current_line_label)
+            .child(line_trigger_preview);
+
+            let line_popover = Popover::new(SharedString::from(format!(
+                "{id_prefix}-line-style-popover"
+            )))
+            .p_1()
+            .trigger(line_trigger)
+            .content(move |_, _, cx| {
+                let popover_entity = cx.entity().clone();
+                let item_icon_color = cx.theme().popover_foreground.to_rgb();
+                let mut list = v_flex()
+                    .gap_0p5()
+                    .min_w(px(164.))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for style in LineStyle::ALL {
+                    let on_select = on_select_line_style.clone();
+                    let popover_entity = popover_entity.clone();
+                    let label = line_style_label(style);
+                    let selected = current_line_style == style;
+                    let preview = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            annotate::paint_line_style_preview(
+                                window,
+                                bounds,
+                                style,
+                                item_icon_color,
+                            );
+                        },
+                    )
+                    .w(px(20.))
+                    .h(px(14.))
+                    .flex_none();
+                    list = list.child(
+                        Button::new(SharedString::from(format!(
+                            "{id_prefix}-line-{}",
+                            style.as_str()
+                        )))
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .selected(selected)
+                        .accessibility_label(label.clone())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(preview)
+                                .child(div().flex_1().text_left().text_xs().child(label)),
+                        )
+                        .on_click(move |event, window, cx| {
+                            on_select(style, event, window, cx);
+                            popover_entity.update(cx, |state, cx| state.dismiss(window, cx));
+                        }),
+                    );
+                }
+                list
+            });
+
             let current_path = controls.current_path;
             let next_path = current_path.toggle();
             let on_select_path = Rc::new(controls.on_select_path);
@@ -217,6 +321,7 @@ pub fn render_annotation_style_bar(
 
             this.child(toolbar_divider(theme))
                 .when(show_arrow_style, |this| this.child(arrow_popover))
+                .when(show_line_style, |this| this.child(line_popover))
                 .child(path_button)
         })
         .when_some(on_delete, |this, on_delete| {

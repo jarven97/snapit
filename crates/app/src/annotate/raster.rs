@@ -9,6 +9,7 @@ use tiny_skia::{
 };
 
 use super::arrow::*;
+use super::line::stroke_line;
 use super::mosaic::{pixelate, pixelate_hdr};
 use super::raster_text::{draw_label, draw_text};
 use super::{Shape, Style, WHITE, scaled_aabb};
@@ -285,22 +286,23 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             scale,
             *style,
         ),
-        // A straight line is a two-point pen stroke: same round caps and
-        // width handling in both the baked and the live renderers.
         Shape::Line {
             from,
             to,
             bends,
+            line_style,
             arrow_path,
             style,
-        } => {
-            if bends.is_empty() {
-                stroke_pen(layer, &[*from, *to], scale, *style);
-            } else {
-                let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
-                stroke_pen(layer, &spine, scale, *style);
-            }
-        }
+        } => stroke_line(
+            layer,
+            *from,
+            bends,
+            *to,
+            *line_style,
+            *arrow_path,
+            scale,
+            *style,
+        ),
         Shape::Pen { points, style } => stroke_pen(layer, points, scale, *style),
         Shape::Text { at, text, style } => {
             draw_text(layer, *at, text, scale, style.size, rgba(style.color))

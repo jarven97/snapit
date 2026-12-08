@@ -135,6 +135,21 @@ fn arrow_style_round_trips_and_falls_back_on_unknown() {
 }
 
 #[test]
+fn line_style_round_trips_and_falls_back_on_unknown() {
+    for style in LineStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.line_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.line_style, style);
+    }
+    assert_eq!(LineStyle::parse("dash_dot"), Some(LineStyle::DashDot));
+    assert_eq!(LineStyle::parse("bar-ends"), Some(LineStyle::BarEnds));
+    let unknown = Config::from_toml("[annotations]\nline_style = \"zigzag\"\n").unwrap();
+    assert_eq!(unknown.annotations.line_style, LineStyle::Solid);
+}
+
+#[test]
 fn a_bad_colour_only_costs_its_own_field() {
     let config = Config::from_toml(
         "[recording]\nmp4_fps = 20\n\
@@ -398,6 +413,7 @@ fn apply_style_defaults_preserves_toolbar_layout_and_handles_boundaries() {
     let mut updated_styles = AnnotationConfig {
         arrow_style: ArrowStyle::Double,
         arrow_path: ArrowPath::Polyline,
+        line_style: LineStyle::Wavy,
         ..AnnotationConfig::default()
     };
     updated_styles.rect.size = 10;
@@ -405,6 +421,7 @@ fn apply_style_defaults_preserves_toolbar_layout_and_handles_boundaries() {
     current.apply_style_defaults(&updated_styles);
     assert_eq!(current.arrow_style, ArrowStyle::Double);
     assert_eq!(current.arrow_path, ArrowPath::Polyline);
+    assert_eq!(current.line_style, LineStyle::Wavy);
     assert_eq!(current.rect.size, 10);
     assert_eq!(current.toolbar_order, expected_order);
     assert_eq!(current.toolbar_hidden, expected_hidden);

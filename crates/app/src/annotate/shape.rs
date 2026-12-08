@@ -1,8 +1,9 @@
 //! Annotation tools, styles, handles, shape geometry, and hit-testing.
 
-use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle};
+use snapit_store::{AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle};
 
 use super::arrow::*;
+use super::line::{line_bounds_extra, line_hits};
 use super::{BEND_SNAP_STRAIGHT, HANDLE_HIT, HIT_SLACK, MIN_SPAN};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,6 +185,7 @@ pub enum Shape {
         from: [f32; 2],
         to: [f32; 2],
         bends: Vec<[f32; 2]>,
+        line_style: LineStyle,
         arrow_path: ArrowPath,
         style: Style,
     },
@@ -505,6 +507,7 @@ impl Shape {
                 from,
                 to,
                 bends,
+                line_style,
                 arrow_path,
                 style,
             } => {
@@ -513,7 +516,7 @@ impl Shape {
                 } else {
                     points_aabb(&arrow_spine_points(*from, bends, *to, *arrow_path))
                 };
-                let pad = style.size.max(4.0) / 2.0 + 4.0;
+                let pad = style.size.max(4.0) / 2.0 + line_bounds_extra(*line_style, style.size) + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
             Self::Arrow {
@@ -666,19 +669,10 @@ impl Shape {
                 from,
                 to,
                 bends,
+                line_style,
                 arrow_path,
                 style,
-            } => {
-                let slack = style.size / 2.0 + HIT_SLACK;
-                if bends.is_empty() {
-                    point_to_segment(x, y, *from, *to) <= slack
-                } else {
-                    let spine = arrow_spine_points(*from, bends, *to, *arrow_path);
-                    spine
-                        .windows(2)
-                        .any(|pair| point_to_segment(x, y, pair[0], pair[1]) <= slack)
-                }
-            }
+            } => line_hits(*from, *to, bends, *line_style, *arrow_path, style.size, x, y),
             Self::Pen { points, style } => {
                 let slack = style.size / 2.0 + HIT_SLACK;
                 points
@@ -759,7 +753,7 @@ pub(super) fn length(from: [f32; 2], to: [f32; 2]) -> f32 {
     dx.hypot(dy)
 }
 
-fn point_to_segment(x: f32, y: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
+pub(super) fn point_to_segment(x: f32, y: f32, from: [f32; 2], to: [f32; 2]) -> f32 {
     let dx = to[0] - from[0];
     let dy = to[1] - from[1];
     let squared = dx * dx + dy * dy;

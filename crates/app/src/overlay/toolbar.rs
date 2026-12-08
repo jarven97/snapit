@@ -330,6 +330,18 @@ impl OverlayView {
                                         });
                                     })
                                 },
+                                current_line_style: self.session.read(cx).annotations().line_style(),
+                                on_select_line_style: {
+                                    let line_overlay = overlay.clone();
+                                    Box::new(move |style, _, _, cx| {
+                                        line_overlay.update(cx, |this, cx| {
+                                            this.session.update(cx, |session, cx| {
+                                                session.set_annotation_line_style(style, cx)
+                                            });
+                                            this.schedule_style_persist(cx);
+                                        });
+                                    })
+                                },
                                 current_path: self.session.read(cx).annotations().arrow_path(),
                                 on_select_path: {
                                     let path_overlay = overlay.clone();
