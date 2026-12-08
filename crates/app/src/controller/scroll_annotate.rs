@@ -432,6 +432,55 @@ impl Controller {
         }
     }
 
+    pub fn nudge_scroll_annotation(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(active) = self.scroll.as_mut() else {
+            return false;
+        };
+        let viewport = if let Some(mode) = active.annotation_mode.as_ref() {
+            [
+                active.snapshot.width as f32 / active.scale,
+                mode.origin_y as f32 / active.scale + active.selection.size.height.as_f32(),
+            ]
+        } else {
+            [
+                active.snapshot.width as f32 / active.scale,
+                active.snapshot.height as f32 / active.scale,
+            ]
+        };
+        if active.annotations.nudge_selected(dx, dy, viewport) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn duplicate_scroll_annotation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(active) = self.scroll.as_mut() else {
+            return false;
+        };
+        let viewport = if let Some(mode) = active.annotation_mode.as_ref() {
+            [
+                active.snapshot.width as f32 / active.scale,
+                mode.origin_y as f32 / active.scale + active.selection.size.height.as_f32(),
+            ]
+        } else {
+            [
+                active.snapshot.width as f32 / active.scale,
+                active.snapshot.height as f32 / active.scale,
+            ]
+        };
+        if active.annotations.duplicate_selected(viewport) {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn set_scroll_annotation_color(&mut self, color: u32, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;

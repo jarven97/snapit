@@ -248,6 +248,60 @@ impl Layer {
         false
     }
 
+    /// Moves the picked annotation by `(dx, dy)` inside `viewport`. Consecutive
+    /// arrow-key nudges share one undo step via `push_style_undo`.
+    pub fn nudge_selected(&mut self, dx: f32, dy: f32, viewport: [f32; 2]) -> bool {
+        let Some(ix) = self.selected else {
+            return false;
+        };
+        let Some(shape) = self.shapes.get(ix) else {
+            return false;
+        };
+        let (ex, ey, ew, eh) = shape.extents();
+        let dx = clamp_shift(dx, ex, viewport[0] - ew);
+        let dy = clamp_shift(dy, ey, viewport[1] - eh);
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        self.push_style_undo();
+        if let Some(shape) = self.selected_mut() {
+            shape.shift(dx, dy);
+            return true;
+        }
+        false
+    }
+
+    /// Clones the picked annotation with a small offset inside `viewport` and
+    /// selects the copy. Step badges advance to the next number automatically.
+    pub fn duplicate_selected(&mut self, viewport: [f32; 2]) -> bool {
+        let Some(ix) = self.selected else {
+            return false;
+        };
+        let Some(mut copy) = self.shapes.get(ix).cloned() else {
+            return false;
+        };
+        if let Shape::Step { number, .. } = &mut copy {
+            *number = self.next_step();
+        }
+        let (ex, ey, ew, eh) = copy.extents();
+        let offset = 14.0;
+        let dx = clamp_shift(offset, ex, viewport[0] - ew);
+        let dy = clamp_shift(offset, ey, viewport[1] - eh);
+        let (dx, dy) = if dx == 0.0 && dy == 0.0 {
+            (
+                clamp_shift(-offset, ex, viewport[0] - ew),
+                clamp_shift(-offset, ey, viewport[1] - eh),
+            )
+        } else {
+            (dx, dy)
+        };
+        copy.shift(dx, dy);
+        self.snapshot();
+        Arc::make_mut(&mut self.shapes).push(copy);
+        self.selected = Some(self.shapes.len() - 1);
+        true
+    }
+
     /// Remember the current shapes so the next mutation can be undone.
     pub(super) fn snapshot(&mut self) {
         self.push_history();
