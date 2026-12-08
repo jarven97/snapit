@@ -672,3 +672,36 @@ fn undo_and_redo_restore_edits_and_translate_redo_stack() {
     assert_eq!(layer.committed().len(), 2);
 }
 
+#[test]
+fn shift_constrains_rects_to_squares_and_lines_to_45_degree_angles() {
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Rect);
+    layer.pointer_down(10.0, 20.0);
+    layer.pointer_move_constrained(70.0, 45.0, true);
+    layer.pointer_up();
+    let (_, _, w, h) = layer.committed()[0].extents();
+    assert!((w - h).abs() < 1e-3, "expected square, got {w}x{h}");
+
+    layer.set_tool(Tool::Line);
+    layer.pointer_down(10.0, 50.0);
+    layer.pointer_move_constrained(110.0, 60.0, true);
+    layer.pointer_up();
+    let Shape::Line { from, to, .. } = &layer.committed()[1] else {
+        panic!("expected Line");
+    };
+    let (from, to) = (*from, *to);
+    assert!((to[1] - from[1]).abs() < 1e-3, "expected horizontal snap");
+
+    // 45-degree snap while dragging the end handle.
+    layer.select_at(50.0, 50.0);
+    assert_eq!(layer.begin_edit(to[0], to[1]), EditStart::Handle);
+    layer.drag_edit_constrained(80.0, 115.0, [200.0, 200.0], true);
+    layer.end_edit();
+    let Shape::Line { from, to, .. } = &layer.committed()[1] else {
+        panic!("expected Line");
+    };
+    let dx = (to[0] - from[0]).abs();
+    let dy = (to[1] - from[1]).abs();
+    assert!((dx - dy).abs() < 1e-2, "expected 45-deg snap, got dx={dx} dy={dy}");
+}
+

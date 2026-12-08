@@ -238,6 +238,7 @@ impl Controller {
         x: f32,
         y: f32,
         double_click: bool,
+        constrain: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.scroll.as_mut() else {
@@ -259,7 +260,9 @@ impl Controller {
             Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
         }
         if active.annotations.is_drawing_multi_arrow() {
-            active.annotations.click_multi_arrow(x, y, double_click);
+            active
+                .annotations
+                .click_multi_arrow_constrained(x, y, double_click, constrain);
             if !active.annotations.is_drawing_multi_arrow() {
                 Self::resume_scroll_annotation_auto(active);
             }
@@ -280,7 +283,13 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn move_scroll_annotation(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+    pub fn move_scroll_annotation(
+        &mut self,
+        x: f32,
+        y: f32,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
@@ -296,9 +305,13 @@ impl Controller {
             ]
         };
         let changed = if active.annotations.is_editing() {
-            active.annotations.drag_edit(x, y, viewport)
+            active
+                .annotations
+                .drag_edit_constrained(x, y, viewport, constrain)
         } else if active.annotations.is_dragging() {
-            active.annotations.pointer_move(x, y);
+            active
+                .annotations
+                .pointer_move_constrained(x, y, constrain);
             true
         } else {
             false
@@ -323,11 +336,20 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn hover_scroll_annotation(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+    pub fn hover_scroll_annotation(
+        &mut self,
+        x: f32,
+        y: f32,
+        constrain: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        if active.annotations.pointer_hover(x, y) {
+        if active
+            .annotations
+            .pointer_hover_constrained(x, y, constrain)
+        {
             cx.notify();
         }
     }

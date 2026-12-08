@@ -179,8 +179,12 @@ impl ImageEditorView {
             return;
         };
         if self.annotations.is_drawing_multi_arrow() {
-            self.annotations
-                .click_multi_arrow(local[0], local[1], event.click_count >= 2);
+            self.annotations.click_multi_arrow_constrained(
+                local[0],
+                local[1],
+                event.click_count >= 2,
+                event.modifiers.shift,
+            );
             cx.stop_propagation();
             cx.notify();
             return;
@@ -263,28 +267,39 @@ impl ImageEditorView {
             }
             return;
         }
-        if event.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
         let Some(local) = self.to_logical(event.position) else {
             return;
         };
+        if event.pressed_button != Some(MouseButton::Left) {
+            if self.annotations.is_drawing_multi_arrow()
+                && self.annotations.pointer_hover_constrained(
+                    local[0],
+                    local[1],
+                    event.modifiers.shift,
+                )
+            {
+                cx.notify();
+            }
+            return;
+        }
         let viewport = [
             self.image.width() as f32 / self.scale,
             self.image.height() as f32 / self.scale,
         ];
         if self.annotations.is_editing() {
-            if self.annotations.drag_edit(local[0], local[1], viewport) {
+            if self.annotations.drag_edit_constrained(
+                local[0],
+                local[1],
+                viewport,
+                event.modifiers.shift,
+            ) {
                 cx.notify();
             }
             return;
         }
         if self.annotations.is_dragging() {
-            self.annotations.pointer_move(local[0], local[1]);
-            cx.notify();
-        } else if self.annotations.is_drawing_multi_arrow()
-            && self.annotations.pointer_hover(local[0], local[1])
-        {
+            self.annotations
+                .pointer_move_constrained(local[0], local[1], event.modifiers.shift);
             cx.notify();
         }
     }
