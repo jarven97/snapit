@@ -248,6 +248,49 @@ fn deserialize_rect_style<'de, D: serde::Deserializer<'de>>(
     Ok(RectStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual style for freehand pen / highlighter annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PenStyle {
+    /// Standard opaque freehand pen.
+    #[default]
+    Normal,
+    /// Translucent wide freehand highlighter marker.
+    Highlighter,
+    /// Translucent wide straight-line highlighter for text lines.
+    StraightHighlighter,
+}
+
+impl PenStyle {
+    pub const ALL: [Self; 3] = [
+        Self::Normal,
+        Self::Highlighter,
+        Self::StraightHighlighter,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Highlighter => "highlighter",
+            Self::StraightHighlighter => "straighthighlighter",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_pen_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PenStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(PenStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -368,6 +411,8 @@ pub struct AnnotationConfig {
     pub line_style: LineStyle,
     #[serde(default = "default_pen")]
     pub pen: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_pen_style")]
+    pub pen_style: PenStyle,
     #[serde(default = "default_mosaic")]
     pub mosaic: AnnotationStyle,
     #[serde(default = "default_text")]
@@ -489,6 +534,7 @@ impl AnnotationConfig {
         self.line = defaults.line;
         self.line_style = defaults.line_style;
         self.pen = defaults.pen;
+        self.pen_style = defaults.pen_style;
         self.mosaic = defaults.mosaic;
         self.text = defaults.text;
         self.step = defaults.step;
@@ -507,6 +553,7 @@ impl Default for AnnotationConfig {
             line: style(AnnotationTool::Line),
             line_style: LineStyle::default(),
             pen: style(AnnotationTool::Pen),
+            pen_style: PenStyle::default(),
             mosaic: style(AnnotationTool::Mosaic),
             text: style(AnnotationTool::Text),
             step: style(AnnotationTool::Step),

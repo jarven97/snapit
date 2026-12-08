@@ -2,7 +2,7 @@
 use snapit_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb,
 };
-use snapit_store::{ArrowPath, ArrowStyle};
+use snapit_store::{ArrowPath, ArrowStyle, PenStyle};
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap, Stroke,
     Transform,
@@ -12,6 +12,7 @@ use super::arrow::*;
 use super::line::stroke_line;
 use super::mosaic::{pixelate, pixelate_hdr};
 use super::rect::stroke_rect_styled;
+use super::shape::pen_stroke_width;
 use super::raster_text::{draw_label, draw_text};
 use super::{Shape, Style, WHITE, scaled_aabb};
 
@@ -309,7 +310,11 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             scale,
             *style,
         ),
-        Shape::Pen { points, style } => stroke_pen(layer, points, scale, *style),
+        Shape::Pen {
+            points,
+            pen_style,
+            style,
+        } => stroke_pen(layer, points, *pen_style, scale, *style),
         Shape::Text { at, text, style } => {
             draw_text(layer, *at, text, scale, style.size, rgba(style.color))
         }
@@ -557,19 +562,25 @@ fn stroke_arrow(
     }
 }
 
-fn stroke_pen(pixmap: &mut Pixmap, points: &[[f32; 2]], scale: f32, style: Style) {
+fn stroke_pen(
+    pixmap: &mut Pixmap,
+    points: &[[f32; 2]],
+    pen_style: PenStyle,
+    scale: f32,
+    style: Style,
+) {
+    let width = pen_stroke_width(pen_style, style.size);
+    let mut paint = paint_color(style.color);
+    if pen_style != PenStyle::Normal {
+        let [r, g, b, _] = rgba(style.color);
+        paint.set_color_rgba8(r, g, b, 97);
+    }
     match points {
         [] => {}
         [only] => {
-            let r = (style.size * scale / 2.0).max(1.0);
+            let r = (width * scale / 2.0).max(1.0);
             if let Some(path) = SkiaPath::from_circle(only[0] * scale, only[1] * scale, r) {
-                pixmap.fill_path(
-                    &path,
-                    &paint_color(style.color),
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
             }
         }
         points => {
@@ -581,8 +592,8 @@ fn stroke_pen(pixmap: &mut Pixmap, points: &[[f32; 2]], scale: f32, style: Style
             if let Some(path) = path.finish() {
                 pixmap.stroke_path(
                     &path,
-                    &paint_color(style.color),
-                    &stroke_style(scale, style.size),
+                    &paint,
+                    &stroke_style(scale, width),
                     Transform::identity(),
                     None,
                 );

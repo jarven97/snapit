@@ -270,6 +270,7 @@ fn only_irregular_shapes_keep_the_selection_outline() {
     let outlined = |shape: Shape| shape.shows_bounds_outline();
     assert!(outlined(Shape::Pen {
         points: vec![[0.0, 0.0], [10.0, 10.0]],
+        pen_style: PenStyle::Normal,
         style,
     }));
     assert!(outlined(Shape::Text {
@@ -757,5 +758,31 @@ fn every_rect_style_bakes_and_hits_appropriately() {
             _ => assert!(!interior_hit),
         }
     }
+}
+
+#[test]
+fn highlighter_bakes_translucent_and_straight_mode_locks_two_points() {
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Pen);
+    layer.set_pen_style(PenStyle::StraightHighlighter);
+    layer.pointer_down(10.0, 20.0);
+    layer.pointer_move_constrained(50.0, 24.0, true);
+    layer.pointer_move_constrained(90.0, 22.0, true);
+    layer.pointer_up();
+    let Shape::Pen {
+        points, pen_style, ..
+    } = &layer.committed()[0]
+    else {
+        panic!("expected Pen");
+    };
+    assert_eq!(*pen_style, PenStyle::StraightHighlighter);
+    assert_eq!(points.len(), 2);
+    assert!((points[1][1] - points[0][1]).abs() < 1e-3);
+
+    let mut image = solid(120, 60, [255, 255, 255, 255]);
+    bake(&mut image, layer.committed(), 1.0);
+    let px = image.get_pixel(50, 20).0;
+    assert_ne!(px, [255, 255, 255, 255]);
+    assert!(px[1] > 100, "highlighter should blend translucently, got {px:?}");
 }
 

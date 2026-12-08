@@ -6,7 +6,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, RectStyle};
+pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, PenStyle, RectStyle};
 use snapit_store::AnnotationConfig;
 
 mod arrow;
@@ -29,7 +29,7 @@ mod tests;
 pub use paint::draft_text_bounds_for_range;
 pub(crate) use line::paint_line_style_preview;
 pub(crate) use rect::paint_rect_style_preview;
-pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped};
+pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped, paint_pen_style_preview};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
 use edit::utf16_range_to_byte;
@@ -362,6 +362,7 @@ impl Layer {
             Tool::Pen => {
                 self.draft = Some(Shape::Pen {
                     points: vec![p],
+                    pen_style: self.defaults.pen_style,
                     style,
                 })
             }
@@ -425,10 +426,18 @@ impl Layer {
                     [x, y]
                 };
             }
-            Some(Shape::Pen { points, .. }) => {
-                let p = [x, y];
-                if points.last().is_none_or(|last| length(*last, p) >= 1.0) {
-                    points.push(p);
+            Some(Shape::Pen { points, pen_style, .. }) => {
+                let raw = [x, y];
+                if *pen_style == PenStyle::StraightHighlighter {
+                    let origin = points.first().copied().unwrap_or(raw);
+                    let target = if constrain { constrain_angle_45(origin, raw) } else { raw };
+                    if points.len() < 2 {
+                        points.push(target);
+                    } else {
+                        points[1] = target;
+                    }
+                } else if points.last().is_none_or(|last| length(*last, raw) >= 1.0) {
+                    points.push(raw);
                 }
             }
             _ => {}

@@ -157,6 +157,16 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     }
     let unknown_rect = Config::from_toml("[annotations]\nrect_style = \"star\"\n").unwrap();
     assert_eq!(unknown_rect.annotations.rect_style, RectStyle::Outline);
+
+    for style in PenStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.pen_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.pen_style, style);
+    }
+    let unknown_pen = Config::from_toml("[annotations]\npen_style = \"spray\"\n").unwrap();
+    assert_eq!(unknown_pen.annotations.pen_style, PenStyle::Normal);
 }
 
 #[test]
