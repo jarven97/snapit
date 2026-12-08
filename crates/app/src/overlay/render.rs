@@ -238,12 +238,37 @@ impl Render for OverlayView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_right_mouse_up))
             .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
                 if this.pointer.take().is_some() {
                     cx.notify();
                 }
             }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    {
+                        let drag_overlay = overlay.clone();
+                        move |bounds, _, window, _| {
+                            let drag_overlay = drag_overlay.clone();
+                            window.on_mouse_event::<MouseMoveEvent>(move |event, phase, window, cx| {
+                                if phase == gpui_kit::DispatchPhase::Bubble
+                                    && !bounds.contains(&event.position)
+                                    && event.pressed_button == Some(MouseButton::Left)
+                                {
+                                    drag_overlay.update(cx, |this, cx| {
+                                        this.on_mouse_move(event, window, cx)
+                                    });
+                                }
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
             .child(
                 img(image.clone())
                     .absolute()
