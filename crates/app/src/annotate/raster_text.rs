@@ -81,7 +81,7 @@ pub(super) fn draw_text_styled(
     }
 }
 
-fn measure_line_width(text: &str, size: f32) -> f32 {
+pub(super) fn measure_line_width(text: &str, size: f32) -> f32 {
     if let Some(font) = annotation_font() {
         return text
             .chars()
@@ -94,7 +94,7 @@ fn measure_line_width(text: &str, size: f32) -> f32 {
         * size
 }
 
-fn fill_rounded_rect(
+pub(super) fn fill_rounded_rect(
     pixmap: &mut Pixmap,
     x: f32,
     y: f32,
