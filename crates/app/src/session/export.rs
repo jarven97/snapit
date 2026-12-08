@@ -85,11 +85,81 @@ impl CaptureSession {
             .collect()
     }
 
+    /// Crops a single selection that spans 2+ displays onto one transparent
+    /// canvas at the highest intersecting display's `physical_scale`.
+    fn crop_cross_display(&self, selection: Selection) -> Option<(RgbaImage, Bounds<Pixels>, f32)> {
+        let bounds = selection.bounds();
+        let mut pieces = Vec::new();
+        let mut target_scale = 0.0_f32;
+        for (ix, slot) in self.frames.iter().enumerate() {
+            let Some(frame) = slot.as_ref() else {
+                continue;
+            };
+            let Some(local) = self.selection_bounds_in_frame(selection, ix) else {
+                continue;
+            };
+            let fw = frame.display_bounds().size.width.as_f32();
+            let fh = frame.display_bounds().size.height.as_f32();
+            let left = local.origin.x.as_f32().clamp(0.0, fw);
+            let top = local.origin.y.as_f32().clamp(0.0, fh);
+            let right = (local.origin.x.as_f32() + local.size.width.as_f32()).clamp(0.0, fw);
+            let bottom = (local.origin.y.as_f32() + local.size.height.as_f32()).clamp(0.0, fh);
+            if right - left < 0.5 || bottom - top < 0.5 {
+                continue;
+            }
+            let inter = Bounds::new(point(px(left), px(top)), size(px(right - left), px(bottom - top)));
+            let ox = left - local.origin.x.as_f32();
+            let oy = top - local.origin.y.as_f32();
+            target_scale = target_scale.max(frame.physical_scale());
+            pieces.push((frame, inter, ox, oy));
+        }
+        if pieces.is_empty() {
+            return None;
+        }
+        let target_scale = if target_scale > 0.0 { target_scale } else { 1.0 };
+        let canvas_w = (bounds.size.width.as_f32() * target_scale).round().max(1.0) as u32;
+        let canvas_h = (bounds.size.height.as_f32() * target_scale).round().max(1.0) as u32;
+        let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, image::Rgba([0, 0, 0, 0]));
+        for (frame, inter, ox, oy) in pieces {
+            let Some(mut sub) = frame.frame.shot.crop(frame.to_region(inter)) else {
+                continue;
+            };
+            let dst_w = (inter.size.width.as_f32() * target_scale).round().max(1.0) as u32;
+            let dst_h = (inter.size.height.as_f32() * target_scale).round().max(1.0) as u32;
+            if sub.width() != dst_w || sub.height() != dst_h {
+                sub = image::imageops::resize(&sub, dst_w, dst_h, image::imageops::FilterType::Lanczos3);
+            }
+            let dx = (ox * target_scale).round() as i64;
+            let dy = (oy * target_scale).round() as i64;
+            image::imageops::replace(&mut canvas, &sub, dx, dy);
+        }
+        Some((canvas, bounds, target_scale))
+    }
+
+    fn cross_display_pixel_dimensions(&self, selection: Selection) -> Option<(u32, u32, f32)> {
+        let bounds = selection.bounds();
+        let mut target_scale = 0.0_f32;
+        for (ix, slot) in self.frames.iter().enumerate() {
+            if let Some(frame) = slot.as_ref()
+                && self.selection_bounds_in_frame(selection, ix).is_some()
+            {
+                target_scale = target_scale.max(frame.physical_scale());
+            }
+        }
+        let scale = if target_scale > 0.0 { target_scale } else { 1.0 };
+        let w = (bounds.size.width.as_f32() * scale).round().max(1.0) as u32;
+        let h = (bounds.size.height.as_f32() * scale).round().max(1.0) as u32;
+        Some((w, h, scale))
+    }
+
     /// The active region only, for the annotation canvas. A combined
     /// selection uses its already-composited image.
     pub fn crop_selection(&self) -> Option<RgbaImage> {
         if let Some(composed) = &self.composed {
             return Some(composed.image.clone());
+        }
+        if self.is_cross_display_selection() {
+            return self.crop_cross_display(self.committed_selection()?).map(|(img, _, _)| img);
         }
         let (frame, bounds) = self.selected_frame()?;
         frame.frame.shot.crop(frame.to_region(bounds))
@@ -113,6 +183,9 @@ impl CaptureSession {
         if let Some(composed) = &self.composed {
             let (width, height) = composed.image.dimensions();
             return Some((width, height, composed.scale));
+        }
+        if self.is_cross_display_selection() {
+            return self.cross_display_pixel_dimensions(self.committed_selection()?);
         }
         let regions = self.frames_of(&self.committed_selections());
         let (first_frame, first_bounds) = *regions.first()?;
@@ -171,6 +244,9 @@ impl CaptureSession {
         if let Some(composed) = &self.composed {
             return Some((composed.image.clone(), composed.bounds, composed.scale));
         }
+        if self.is_cross_display_selection() {
+            return self.crop_cross_display(self.committed_selection()?);
+        }
         let regions = self.frames_of(&self.committed_selections());
         let (first_frame, first_bounds) = *regions.first()?;
         if regions.len() == 1 {
@@ -210,8 +286,8 @@ impl CaptureSession {
 
     /// HDR pixels for Save, when they represent one uncombined source region.
     pub fn export_hdr(&self) -> Option<HdrImage> {
-        if self.composed.is_some() || !self.extra_selections.is_empty() {
-            log::info!("HDR export declined: combined or multi-region selection");
+        if self.composed.is_some() || !self.extra_selections.is_empty() || self.is_cross_display_selection() {
+            log::info!("HDR export declined: combined, multi-region, or cross-display selection");
             return None;
         }
         let Some((frame, bounds)) = self.selected_frame() else {

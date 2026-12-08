@@ -26,20 +26,24 @@ impl Render for OverlayView {
         let image = frame.image().clone();
         let scale = frame.physical_scale();
         let physical_size = |bounds| frame.physical_size(bounds);
-        let selection = session
-            .selection()
-            .filter(|selection| selection.frame_ix() == self.frame_ix);
-        let other_monitor_selected = session.selection().is_some() && selection.is_none();
+        let local_selection = session.selection().and_then(|selection| {
+            session
+                .selection_bounds_in_frame(selection, self.frame_ix)
+                .map(|bounds| (selection, bounds))
+        });
+        let other_monitor_selected = session.selection().is_some() && local_selection.is_none();
         let selections_on_frame: Vec<Bounds<Pixels>> = session
-            .selections_on_frame(self.frame_ix)
-            .iter()
-            .map(|selection| snap_bounds(selection.bounds(), scale))
+            .selection_bounds_on_frame(self.frame_ix)
+            .into_iter()
+            .map(|bounds| snap_bounds(bounds, scale))
             .collect();
         let intent = session.intent();
         let hint = intent.hint();
-        let committed = selection.filter(|selection| !selection.is_dragging());
-        let selection_bounds = selection.map(|selection| snap_bounds(selection.bounds(), scale));
-        let committed_bounds = committed.map(|s| snap_bounds(s.bounds(), scale));
+        let committed = local_selection.filter(|(selection, _)| !selection.is_dragging());
+        let selection_bounds = local_selection.map(|(_, bounds)| snap_bounds(bounds, scale));
+        let committed_bounds = committed.map(|(_, bounds)| snap_bounds(bounds, scale));
+        let show_toolbar = session.toolbar_frame_ix() == Some(self.frame_ix);
+        let cross_display = session.is_cross_display_selection();
         let hover_bounds = session
             .hover_bounds(self.frame_ix)
             .map(|bounds| snap_bounds(bounds, scale));
@@ -81,10 +85,18 @@ impl Render for OverlayView {
         // Before a selection exists, the hovered window previews like one.
         let preview_bounds = hover_bounds.or(selection_bounds);
         let toast = self.toast.clone();
-        let size_label = preview_bounds.map(|bounds| {
-            let (w, h) = physical_size(bounds);
-            format!("{w} × {h}")
-        });
+        let size_label = preview_bounds
+            .filter(|_| hover_bounds.is_some() || show_toolbar)
+            .map(|bounds| {
+                if cross_display
+                    && hover_bounds.is_none()
+                    && let Some((w, h, _)) = session.selection_pixel_dimensions()
+                {
+                    return format!("{w} × {h}");
+                }
+                let (w, h) = physical_size(bounds);
+                format!("{w} × {h}")
+            });
         let viewport = Bounds::new(Default::default(), window.viewport_size());
         let shadows = selection_shadow(AppSettings::get(cx).capture.selection_shadow);
         let theme = cx.theme();
@@ -418,8 +430,20 @@ impl Render for OverlayView {
                 })
             })
             .when_some(
-                committed_bounds.filter(|_| intent == CaptureIntent::Choose && !collecting),
-                |this, bounds| this.child(self.render_toolbar(bounds, viewport, cx)),
+                committed_bounds
+                    .filter(|_| intent == CaptureIntent::Choose && !collecting && show_toolbar),
+                |this, bounds| {
+                    let left = bounds.origin.x.max(px(0.)).min(viewport.size.width);
+                    let top = bounds.origin.y.max(px(0.)).min(viewport.size.height);
+                    let right = (bounds.origin.x + bounds.size.width)
+                        .max(left)
+                        .min(viewport.size.width);
+                    let bottom = (bounds.origin.y + bounds.size.height)
+                        .max(top)
+                        .min(viewport.size.height);
+                    let visible = Bounds::new(point(left, top), size(right - left, bottom - top));
+                    this.child(self.render_toolbar(visible, viewport, cx))
+                },
             )
             .when_some(magnifier, |this, loupe| this.child(loupe))
             .when(collecting, |this| {

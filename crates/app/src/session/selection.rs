@@ -73,21 +73,25 @@ impl ResizeHandle {
     }
 }
 
-/// Apply a handle drag to the selection, keeping it inside the display and no
+/// Apply a handle drag to the selection, keeping it inside `limit` and no
 /// smaller than `MIN_SELECTION`.
-pub(super) fn resized_bounds(
+pub(super) fn resized_bounds_in(
     bounds: Bounds<Pixels>,
     handle: ResizeHandle,
     position: Point<Pixels>,
-    limit: Size<Pixels>,
+    limit: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
     let min = px(MIN_SELECTION);
     let mut left = bounds.origin.x;
     let mut top = bounds.origin.y;
     let mut right = bounds.origin.x + bounds.size.width;
     let mut bottom = bounds.origin.y + bounds.size.height;
-    let x = position.x.max(px(0.)).min(limit.width);
-    let y = position.y.max(px(0.)).min(limit.height);
+    let min_x = limit.origin.x;
+    let min_y = limit.origin.y;
+    let max_x = limit.origin.x + limit.size.width;
+    let max_y = limit.origin.y + limit.size.height;
+    let x = position.x.max(min_x).min(max_x);
+    let y = position.y.max(min_y).min(max_y);
     if handle.moves_left() {
         left = x.min(right - min);
     }
@@ -101,6 +105,17 @@ pub(super) fn resized_bounds(
         bottom = y.max(top + min);
     }
     Bounds::new(point(left, top), size(right - left, bottom - top))
+}
+
+/// Apply a handle drag to the selection, keeping it inside `(0, 0)..limit`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn resized_bounds(
+    bounds: Bounds<Pixels>,
+    handle: ResizeHandle,
+    position: Point<Pixels>,
+    limit: Size<Pixels>,
+) -> Bounds<Pixels> {
+    resized_bounds_in(bounds, handle, position, Bounds::new(point(px(0.), px(0.)), limit))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -339,16 +354,6 @@ impl CaptureSession {
         true
     }
 
-    /// Selections whose frame is `frame_ix`, including a region being dragged.
-    pub fn selections_on_frame(&self, frame_ix: usize) -> Vec<Selection> {
-        self.extra_selections
-            .iter()
-            .chain(self.selection.iter())
-            .filter(|selection| selection.frame_ix == frame_ix)
-            .copied()
-            .collect()
-    }
-
     /// Make the region under `position` active (so it can be resized and
     /// annotated). Returns whether a committed region was hit.
     pub fn activate_selection_at(
@@ -358,12 +363,14 @@ impl CaptureSession {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.committed_selection().is_some_and(|selection| {
-            selection.frame_ix == frame_ix && selection.bounds().contains(&position)
+            self.selection_bounds_in_frame(selection, frame_ix)
+                .is_some_and(|b| b.contains(&position))
         }) {
             return true;
         }
         let Some(ix) = self.extra_selections.iter().position(|selection| {
-            selection.frame_ix == frame_ix && selection.bounds().contains(&position)
+            self.selection_bounds_in_frame(*selection, frame_ix)
+                .is_some_and(|b| b.contains(&position))
         }) else {
             return false;
         };
@@ -469,11 +476,12 @@ impl CaptureSession {
     }
 
     pub fn drag_to(&mut self, frame_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(selection) = self.selection.as_mut()
-            && selection.dragging
-            && selection.frame_ix == frame_ix
-        {
-            selection.head = position;
+        let Some(sel_frame_ix) = self.selection.filter(|s| s.dragging).map(|s| s.frame_ix) else {
+            return;
+        };
+        let delta = self.frame_offset(frame_ix, sel_frame_ix);
+        if let Some(selection) = self.selection.as_mut() {
+            selection.head = point(position.x + delta.x, position.y + delta.y);
             cx.notify();
         }
     }
@@ -524,17 +532,16 @@ impl CaptureSession {
         if self.composed.is_some() {
             return false;
         }
-        let Some(selection) = self
-            .selection
-            .filter(|selection| !selection.dragging && selection.frame_ix == frame_ix)
-        else {
+        let Some(selection) = self.selection.filter(|selection| {
+            !selection.dragging && self.selection_bounds_in_frame(*selection, frame_ix).is_some()
+        }) else {
             return false;
         };
         // Finish a text draft so it translates with the rest of the annotations.
         self.annotations.commit();
         let bounds = selection.bounds();
         self.selection = Some(Selection {
-            frame_ix,
+            frame_ix: selection.frame_ix,
             anchor: bounds.origin,
             head: point(
                 bounds.origin.x + bounds.size.width,
@@ -548,7 +555,7 @@ impl CaptureSession {
         true
     }
 
-    /// Move the dragged edge or corner, clamped to the display. Annotations
+    /// Move the dragged edge or corner, clamped to the virtual desktop. Annotations
     /// shift with the top-left corner so they stay on the same screen content.
     pub fn resize_to(
         &mut self,
@@ -556,25 +563,23 @@ impl CaptureSession {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(selection) = self.selection.as_mut() else {
+        let Some((sel_frame_ix, handle, previous)) = self
+            .selection
+            .and_then(|s| s.resize.map(|h| (s.frame_ix, h, s.bounds())))
+        else {
             return false;
         };
-        let Some(handle) = selection.resize else {
-            return false;
-        };
-        if selection.frame_ix != frame_ix {
-            return false;
+        let delta = self.frame_offset(frame_ix, sel_frame_ix);
+        let mapped = point(position.x + delta.x, position.y + delta.y);
+        let limit = self.desktop_bounds_in_frame(sel_frame_ix);
+        let bounds = resized_bounds_in(previous, handle, mapped, limit);
+        if let Some(selection) = self.selection.as_mut() {
+            selection.anchor = bounds.origin;
+            selection.head = point(
+                bounds.origin.x + bounds.size.width,
+                bounds.origin.y + bounds.size.height,
+            );
         }
-        let Some(frame) = self.frames.get(frame_ix).and_then(Option::as_ref) else {
-            return false;
-        };
-        let previous = selection.bounds();
-        let bounds = resized_bounds(previous, handle, position, frame.display_bounds().size);
-        selection.anchor = bounds.origin;
-        selection.head = point(
-            bounds.origin.x + bounds.size.width,
-            bounds.origin.y + bounds.size.height,
-        );
         self.annotations.translate(
             (bounds.origin.x - previous.origin.x).as_f32(),
             (bounds.origin.y - previous.origin.y).as_f32(),

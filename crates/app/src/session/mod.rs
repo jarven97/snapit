@@ -1,6 +1,7 @@
 //! A frozen-screen selection session shared by every overlay window.
 
 mod annotate_ops;
+mod cross_display;
 mod export;
 mod frame;
 mod hover;
