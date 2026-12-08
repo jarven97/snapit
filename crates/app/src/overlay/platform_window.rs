@@ -437,10 +437,21 @@ pub(super) mod macos_window {
                     if delegate.is_null() || attached_window != window_ptr {
                         return;
                     }
-                    let _: () = msg_send![
-                        view_ptr,
-                        displayLayer: std::ptr::null_mut::<AnyObject>()
-                    ];
+                    if let Some(ca_transaction) = AnyClass::get(c"CATransaction") {
+                        let _: () = msg_send![ca_transaction, begin];
+                        let _: () = msg_send![ca_transaction, setDisableActions: Bool::YES];
+                        let _: () = msg_send![
+                            view_ptr,
+                            displayLayer: std::ptr::null_mut::<AnyObject>()
+                        ];
+                        let _: () = msg_send![ca_transaction, commit];
+                        let _: () = msg_send![ca_transaction, flush];
+                    } else {
+                        let _: () = msg_send![
+                            view_ptr,
+                            displayLayer: std::ptr::null_mut::<AnyObject>()
+                        ];
+                    }
                     let presented = asked.elapsed();
                     let showing = std::time::Instant::now();
                     let _: () =
