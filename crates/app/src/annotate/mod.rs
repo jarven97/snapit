@@ -119,6 +119,8 @@ pub struct Layer {
     /// Pre-edit copies of `shapes`, newest last, so every geometry and text
     /// edit can be undone instead of only the last new annotation.
     history: Vec<Arc<Vec<Shape>>>,
+    /// Undone copies of `shapes`, newest last, cleared on any new edit.
+    redo_stack: Vec<Arc<Vec<Shape>>>,
     /// The shape whose style is being edited right now. A palette click or a
     /// slider drag emits one change per pixel, and each of those must not cost
     /// its own undo step: the run shares the snapshot taken by its first edit.
@@ -233,6 +235,10 @@ impl Layer {
 
     pub fn can_undo(&self) -> bool {
         self.draft.is_some() || !self.shapes.is_empty() || !self.history.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
     }
 
     pub fn committed(&self) -> &[Shape] {
@@ -432,15 +438,44 @@ impl Layer {
             }
             return;
         }
-        if let Some(previous) = self.history.pop() {
+        let current = Arc::clone(&self.shapes);
+        let changed = if let Some(previous) = self.history.pop() {
             self.shapes = previous;
+            true
         } else {
-            Arc::make_mut(&mut self.shapes).pop();
+            Arc::make_mut(&mut self.shapes).pop().is_some()
+        };
+        if changed {
+            if self.redo_stack.len() >= HISTORY_LIMIT {
+                self.redo_stack.remove(0);
+            }
+            self.redo_stack.push(current);
         }
         self.editing = None;
         // The run's snapshot was just consumed, so the next style edit needs
         // a fresh one or it could never be undone.
         self.style_run = None;
+    }
+
+    pub fn redo(&mut self) {
+        let Some(next) = self.redo_stack.pop() else {
+            return;
+        };
+        self.selected = None;
+        self.draft = None;
+        self.typing = false;
+        self.multi_arrow = false;
+        self.arrow_press = None;
+        self.arrow_dragged = false;
+        self.marked = None;
+        self.editing = None;
+        self.shift = None;
+        self.style_run = None;
+        if self.history.len() >= HISTORY_LIMIT {
+            self.history.remove(0);
+        }
+        self.history.push(Arc::clone(&self.shapes));
+        self.shapes = next;
     }
 
     pub fn clear(&mut self) {
@@ -455,6 +490,7 @@ impl Layer {
         self.editing = None;
         self.shift = None;
         self.history.clear();
+        self.redo_stack.clear();
         self.style_run = None;
     }
 
@@ -468,6 +504,11 @@ impl Layer {
             shape.shift(dx, dy);
         }
         for snapshot in &mut self.history {
+            for shape in Arc::make_mut(snapshot).iter_mut() {
+                shape.shift(dx, dy);
+            }
+        }
+        for snapshot in &mut self.redo_stack {
             for shape in Arc::make_mut(snapshot).iter_mut() {
                 shape.shift(dx, dy);
             }

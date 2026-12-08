@@ -61,6 +61,7 @@ actions!(
         CopyResult,
         SaveResult,
         UndoEdit,
+        RedoEdit,
         CancelEditor,
         ZoomIn,
         ZoomOut,
@@ -74,6 +75,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(crate::shortcut!("c"), CopyResult, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SaveResult, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("z"), UndoEdit, Some(CONTEXT)),
+        KeyBinding::new(crate::shortcut!("shift-z"), RedoEdit, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-y", RedoEdit, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("="), ZoomIn, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("-"), ZoomOut, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("0"), ActualSize, Some(CONTEXT)),

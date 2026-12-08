@@ -346,6 +346,11 @@ impl OverlayView {
                     controller.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &RedoAnnotations, _, cx| {
+                if let Some(controller) = this.scroll_controller() {
+                    controller.update(cx, |controller, cx| controller.redo_scroll_annotation(cx));
+                }
+            }))
             .on_key_down(cx.listener(Self::on_annotation_key))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

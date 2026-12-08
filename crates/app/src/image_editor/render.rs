@@ -16,7 +16,7 @@ use crate::annotate;
 use super::geometry::visible_tile_range;
 use super::{
     ActualSize, CONTEXT, CancelEditor, CopyResult, FitWidth, ImageEditorView, MAX_ZOOM, MIN_ZOOM,
-    SaveResult, TILE_OVERSCAN, UndoEdit, VIEWPORT_PADDING_PX, ZoomIn, ZoomOut,
+    RedoEdit, SaveResult, TILE_OVERSCAN, UndoEdit, VIEWPORT_PADDING_PX, ZoomIn, ZoomOut,
 };
 
 impl Render for ImageEditorView {
@@ -89,6 +89,10 @@ impl Render for ImageEditorView {
             .on_action(cx.listener(|this, _: &SaveResult, _, cx| this.save_result(cx)))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 this.annotations.undo();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RedoEdit, _, cx| {
+                this.annotations.redo();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelEditor, window, cx| {

@@ -256,6 +256,7 @@ impl Layer {
     }
 
     pub(super) fn push_history(&mut self) {
+        self.redo_stack.clear();
         if self.history.len() >= HISTORY_LIMIT {
             self.history.remove(0);
         }
