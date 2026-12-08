@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use snapit_store::{ArrowPath, ArrowStyle, LineStyle};
+use snapit_store::{ArrowPath, ArrowStyle, LineStyle, RectStyle};
 
 use super::shape::{EditStart, Handle, Handles, Shape, Style, clamp_shift, rebuild_shifted};
 use super::{HISTORY_LIMIT, Layer, ShapeShift};
@@ -45,6 +45,42 @@ impl Layer {
             let mut style = self.defaults.get(key);
             style.size = clamped as u32;
             self.defaults.set(key, style);
+        }
+    }
+
+    pub fn rect_style(&self) -> RectStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Rect { rect_style, .. }) => *rect_style,
+            _ => self.defaults.rect_style,
+        }
+    }
+
+    pub fn set_rect_style(&mut self, rect_style: RectStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Rect {
+                rect_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == rect_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Rect {
+                    rect_style: slot, ..
+                }) = self.selected_mut()
+                {
+                    *slot = rect_style;
+                }
+            }
+        } else {
+            self.defaults.rect_style = rect_style;
+            if let Some(Shape::Rect {
+                rect_style: slot, ..
+            }) = self.draft.as_mut()
+            {
+                *slot = rect_style;
+            }
         }
     }
 

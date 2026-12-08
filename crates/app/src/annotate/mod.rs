@@ -6,7 +6,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle};
+pub use snapit_store::{ArrowPath, ArrowStyle, LineStyle, RectStyle};
 use snapit_store::AnnotationConfig;
 
 mod arrow;
@@ -21,12 +21,14 @@ mod paint;
 mod paint_arrow;
 mod raster;
 mod raster_text;
+mod rect;
 mod shape;
 #[cfg(test)]
 mod tests;
 
 pub use paint::draft_text_bounds_for_range;
 pub(crate) use line::paint_line_style_preview;
+pub(crate) use rect::paint_rect_style_preview;
 pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
@@ -331,6 +333,7 @@ impl Layer {
                 self.draft = Some(Shape::Rect {
                     from: p,
                     to: p,
+                    rect_style: self.defaults.rect_style,
                     style,
                 })
             }

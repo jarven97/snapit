@@ -281,6 +281,7 @@ fn only_irregular_shapes_keep_the_selection_outline() {
     assert!(!outlined(Shape::Rect {
         from: [0.0, 0.0],
         to: [40.0, 20.0],
+        rect_style: RectStyle::Outline,
         style,
     }));
     assert!(!outlined(Shape::Mosaic {
@@ -732,5 +733,29 @@ fn nudge_and_duplicate_selected_shapes_clamp_and_undo() {
         panic!("expected Step");
     };
     assert_eq!(*number, 2);
+}
+
+#[test]
+fn every_rect_style_bakes_and_hits_appropriately() {
+    for rect_style in RectStyle::ALL {
+        let shape = Shape::Rect {
+            from: [20.0, 20.0],
+            to: [120.0, 80.0],
+            rect_style,
+            style: Style {
+                color: 0x3B82F6,
+                size: 4.0,
+            },
+        };
+        let mut image = solid(160, 100, [0, 0, 0, 255]);
+        bake(&mut image, std::slice::from_ref(&shape), 1.0);
+        let painted = image.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+        assert!(painted > 80, "{rect_style:?} must paint visible pixels");
+        let interior_hit = shape.hits(70.0, 50.0);
+        match rect_style {
+            RectStyle::FilledRect | RectStyle::FilledEllipse => assert!(interior_hit),
+            _ => assert!(!interior_hit),
+        }
+    }
 }
 

@@ -63,6 +63,7 @@ fn bake_rect_changes_pixels() {
         &[Shape::Rect {
             from: [4.0, 4.0],
             to: [20.0, 16.0],
+            rect_style: RectStyle::Outline,
             style: Style::default(),
         }],
         1.0,
@@ -82,6 +83,7 @@ fn bake_uses_per_shape_style() {
         &[Shape::Rect {
             from: [12.0, 12.0],
             to: [36.0, 36.0],
+            rect_style: RectStyle::Outline,
             style: Style {
                 color: blue,
                 size: 6.0,
@@ -103,6 +105,7 @@ fn wider_stroke_covers_more_pixels() {
             &[Shape::Rect {
                 from: [12.0, 12.0],
                 to: [36.0, 36.0],
+                rect_style: RectStyle::Outline,
                 style: Style {
                     color: Style::default().color,
                     size: width,
@@ -553,6 +556,7 @@ fn strip_bake_matches_full_bake_at_retina_scale() {
         Shape::Rect {
             from: [8.0, 20.0],
             to: [40.0, 60.0],
+            rect_style: RectStyle::Outline,
             style: Style::default(),
         },
         Shape::Mosaic {

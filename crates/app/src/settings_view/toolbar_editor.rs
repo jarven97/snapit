@@ -495,6 +495,12 @@ impl SettingsView {
                                             &color_picker,
                                             &size_slider,
                                             Some(capture_toolbar::ArrowStyleControls {
+                                                current_rect_style: annotations.rect_style,
+                                                on_select_rect_style: Box::new(move |style, _, _, cx| {
+                                                    AppSettings::update(cx, |config| {
+                                                        config.annotations.rect_style = style;
+                                                    });
+                                                }),
                                                 current: annotations.arrow_style,
                                                 on_select: Box::new(move |style, _, _, cx| {
                                                     AppSettings::update(cx, |config| {

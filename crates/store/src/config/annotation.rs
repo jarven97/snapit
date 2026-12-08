@@ -193,6 +193,61 @@ fn deserialize_line_style<'de, D: serde::Deserializer<'de>>(
     Ok(LineStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual style for rectangle / shape annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RectStyle {
+    /// Crisp sharp-cornered rectangle outline.
+    #[default]
+    Outline,
+    /// Rounded rectangle outline.
+    Rounded,
+    /// Ellipse / circle outline.
+    Ellipse,
+    /// Dashed rectangle outline.
+    Dashed,
+    /// Semi-transparent filled rectangle with subtle border.
+    FilledRect,
+    /// Semi-transparent filled ellipse with subtle border.
+    FilledEllipse,
+}
+
+impl RectStyle {
+    pub const ALL: [Self; 6] = [
+        Self::Outline,
+        Self::Rounded,
+        Self::Ellipse,
+        Self::Dashed,
+        Self::FilledRect,
+        Self::FilledEllipse,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Rounded => "rounded",
+            Self::Ellipse => "ellipse",
+            Self::Dashed => "dashed",
+            Self::FilledRect => "filledrect",
+            Self::FilledEllipse => "filledellipse",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+fn deserialize_rect_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RectStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(RectStyle::parse(&value).unwrap_or_default())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationTool {
@@ -299,6 +354,8 @@ fn default_step() -> AnnotationStyle {
 pub struct AnnotationConfig {
     #[serde(default = "default_rect")]
     pub rect: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_rect_style")]
+    pub rect_style: RectStyle,
     #[serde(default = "default_arrow")]
     pub arrow: AnnotationStyle,
     #[serde(default, deserialize_with = "deserialize_arrow_style")]
@@ -425,6 +482,7 @@ impl AnnotationConfig {
     /// the user's toolbar order and visibility preferences.
     pub fn apply_style_defaults(&mut self, defaults: &Self) {
         self.rect = defaults.rect;
+        self.rect_style = defaults.rect_style;
         self.arrow = defaults.arrow;
         self.arrow_style = defaults.arrow_style;
         self.arrow_path = defaults.arrow_path;
@@ -442,6 +500,7 @@ impl Default for AnnotationConfig {
         let style = |tool| AnnotationTool::default_style(tool);
         Self {
             rect: style(AnnotationTool::Rect),
+            rect_style: RectStyle::default(),
             arrow: style(AnnotationTool::Arrow),
             arrow_style: ArrowStyle::default(),
             arrow_path: ArrowPath::default(),

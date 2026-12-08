@@ -146,6 +146,7 @@ fn cropping_trim_shifts_annotations_in_two_dimensions() {
     let shapes = vec![Shape::Rect {
         from: [40.0, 120.0],
         to: [90.0, 200.0],
+        rect_style: crate::annotate::RectStyle::Outline,
         style: Style::default(),
     }];
     let crop = CropRect {

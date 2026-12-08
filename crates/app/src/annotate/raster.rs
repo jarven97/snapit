@@ -11,6 +11,7 @@ use tiny_skia::{
 use super::arrow::*;
 use super::line::stroke_line;
 use super::mosaic::{pixelate, pixelate_hdr};
+use super::rect::stroke_rect_styled;
 use super::raster_text::{draw_label, draw_text};
 use super::{Shape, Style, WHITE, scaled_aabb};
 
@@ -268,7 +269,12 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
     let mut local = shape.clone();
     local.shift(-(bounds.x as f32) / scale, -(bounds.y as f32) / scale);
     match &local {
-        Shape::Rect { from, to, style } => stroke_rect(layer, *from, *to, scale, *style),
+        Shape::Rect {
+            from,
+            to,
+            rect_style,
+            style,
+        } => stroke_rect_styled(layer, *from, *to, *rect_style, scale, *style),
         Shape::Arrow {
             from,
             to,
@@ -397,26 +403,7 @@ pub(super) fn rgba(color: u32) -> [u8; 4] {
     [(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]
 }
 
-fn stroke_rect(pixmap: &mut Pixmap, from: [f32; 2], to: [f32; 2], scale: f32, style: Style) {
-    let (x, y, w, h) = scaled_aabb(from, to, scale);
-    let Some(rect) =
-        tiny_skia::Rect::from_xywh(x as f32, y as f32, w.max(1) as f32, h.max(1) as f32)
-    else {
-        return;
-    };
-    let mut path = SkiaPath::new();
-    path.push_rect(rect);
-    let Some(path) = path.finish() else {
-        return;
-    };
-    pixmap.stroke_path(
-        &path,
-        &paint_color(style.color),
-        &stroke_style(scale, style.size),
-        Transform::identity(),
-        None,
-    );
-}
+
 
 #[allow(clippy::too_many_arguments)]
 fn stroke_arrow(

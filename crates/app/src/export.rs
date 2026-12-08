@@ -633,6 +633,7 @@ mod tests {
         let shapes = Arc::new(vec![Shape::Rect {
             from: [8.0, 20.0],
             to: [70.0, 130.0],
+            rect_style: crate::annotate::RectStyle::Outline,
             style: crate::annotate::Style::default(),
         }]);
         let watermark = Arc::new(text_watermark());

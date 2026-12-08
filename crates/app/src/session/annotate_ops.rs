@@ -49,6 +49,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_rect_style(
+        &mut self,
+        rect_style: annotate::RectStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_rect_style(rect_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_style(
         &mut self,
         arrow_style: annotate::ArrowStyle,
