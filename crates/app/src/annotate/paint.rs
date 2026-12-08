@@ -165,24 +165,30 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 if bends.is_empty() {
                     paint_gpui_line(
                         window,
+                        cx,
                         origin,
                         z(*from),
                         &[],
                         z(*to),
                         *line_style,
                         *arrow_path,
+                        scale,
+                        zoom,
                         scaled,
                     );
                 } else {
                     let scaled_bends: Vec<[f32; 2]> = bends.iter().map(|pt| z(*pt)).collect();
                     paint_gpui_line(
                         window,
+                        cx,
                         origin,
                         z(*from),
                         &scaled_bends,
                         z(*to),
                         *line_style,
                         *arrow_path,
+                        scale,
+                        zoom,
                         scaled,
                     );
                 }

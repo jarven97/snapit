@@ -160,3 +160,29 @@ fn loupe_magnifies_source_region_onto_lens_with_leader() {
     let center = img.get_pixel(115, 50).0;
     assert!(center[1] > 180, "expected magnified green at lens center, got {center:?}");
 }
+
+#[test]
+fn bar_ends_ruler_bakes_pixel_dimension_label() {
+    let mut solid_img = solid(200, 100, [0, 0, 0, 255]);
+    let mut ruler_img = solid(200, 100, [0, 0, 0, 255]);
+    let make_line = |line_style| Shape::Line {
+        from: [30.0, 60.0],
+        to: [158.0, 60.0],
+        bends: Vec::new(),
+        line_style,
+        arrow_path: ArrowPath::Curve,
+        style: Style {
+            color: 0x3B82F6,
+            size: 3.0,
+        },
+    };
+    bake(&mut solid_img, &[make_line(LineStyle::Solid)], 1.0);
+    bake(&mut ruler_img, &[make_line(LineStyle::BarEnds)], 1.0);
+
+    let solid_px = solid_img.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+    let ruler_px = ruler_img.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+    assert!(
+        ruler_px > solid_px + 250,
+        "BarEnds ruler should bake end bars and pixel dimension pill (solid={solid_px}, ruler={ruler_px})"
+    );
+}

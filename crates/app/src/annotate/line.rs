@@ -2,7 +2,10 @@
 
 use std::f32::consts::PI;
 
-use gpui_kit::{Bounds, PathBuilder, Pixels, Point, Window, fill, point, px, rgb, size};
+use gpui_kit::{
+    App, Bounds, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill, font,
+    point, px, rgb, size,
+};
 use snapit_store::{ArrowPath, LineStyle};
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap, Stroke,
@@ -11,7 +14,10 @@ use tiny_skia::{
 
 use super::arrow::{arrow_spine_points, dashed_segments, dot_anchor_radius, polyline_length};
 use super::paint::gpui_pt;
+use super::raster::rgba;
+use super::raster_text::{draw_label, fill_rounded_rect, measure_line_width};
 use super::shape::{length, point_to_segment};
+use super::text::contrast_rgb;
 use super::{HIT_SLACK, MIN_SPAN, Style};
 
 type LineSegment = ([f32; 2], [f32; 2]);
@@ -67,7 +73,7 @@ pub(super) fn line_double_offset(stroke_size: f32) -> f32 {
 pub(super) fn line_bounds_extra(line_style: LineStyle, stroke_size: f32) -> f32 {
     match line_style {
         LineStyle::DotEnds => dot_anchor_radius(stroke_size),
-        LineStyle::BarEnds => line_bar_half_len(stroke_size),
+        LineStyle::BarEnds => line_bar_half_len(stroke_size) + 28.0,
         LineStyle::Double => line_double_offset(stroke_size),
         LineStyle::Wavy => line_wave_amplitude(stroke_size),
         _ => 0.0,
@@ -390,19 +396,86 @@ fn wavy_polyline(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_gpui_line(
     window: &mut Window,
+    cx: &mut App,
     origin: Point<Pixels>,
     from: [f32; 2],
     bends: &[[f32; 2]],
     to: [f32; 2],
     line_style: LineStyle,
     arrow_path: ArrowPath,
+    scale: f32,
+    zoom: f32,
     style: Style,
 ) {
     let Some(plan) = build_line_render_plan(from, bends, to, line_style, arrow_path, style.size)
     else {
         return;
     };
+    let dimension = match &plan {
+        LineRenderPlan::BarEnds { spine, .. } => {
+            let screen_len = polyline_length(spine);
+            let px_len = (screen_len / zoom.max(0.01) * scale).round() as u32;
+            (px_len > 0).then(|| (dimension_anchor(spine, style.size, zoom), format!("{px_len} px")))
+        }
+        _ => None,
+    };
     paint_gpui_line_plan(window, origin, plan, style.size, rgb(style.color));
+    if let Some((center, label)) = dimension {
+        paint_gpui_dimension_pill(window, cx, origin, center, &label, zoom, style.color);
+    }
+}
+
+fn dimension_anchor(spine: &[[f32; 2]], stroke_size: f32, unit_scale: f32) -> [f32; 2] {
+    let total = polyline_length(spine);
+    let (mid, dir) = sample_at_distance(spine, total * 0.5);
+    let mut nx = -dir[1];
+    let mut ny = dir[0];
+    if ny > 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    let offset = (stroke_size * 0.5 + 14.0 * unit_scale).max(12.0 * unit_scale);
+    [mid[0] + nx * offset, mid[1] + ny * offset]
+}
+
+fn paint_gpui_dimension_pill(
+    window: &mut Window,
+    cx: &mut App,
+    origin: Point<Pixels>,
+    center: [f32; 2],
+    label: &str,
+    zoom: f32,
+    color_rgb: u32,
+) {
+    let font_size = px((11.0 * zoom).clamp(9.0, 16.0));
+    let fg = rgb(contrast_rgb(color_rgb));
+    let run = TextRun {
+        len: label.len(),
+        font: font(".SystemUIFont").bold(),
+        color: fg.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(SharedString::from(label.to_string()), font_size, &[run], None);
+    let lh = line.ascent + line.descent;
+    let pad_x = px((5.0 * zoom).clamp(4.0, 8.0));
+    let pad_y = px((2.0 * zoom).clamp(1.5, 4.0));
+    let pw = line.width() + pad_x * 2.;
+    let ph = lh + pad_y * 2.;
+    let c = gpui_pt(origin, center);
+    let bounds = Bounds::new(point(c.x - pw / 2., c.y - ph / 2.), size(pw, ph));
+    window.paint_quad(fill(bounds, rgb(color_rgb)).corner_radii(ph / 2.));
+    let _ = line.paint(
+        point(bounds.origin.x + pad_x, bounds.origin.y + pad_y),
+        lh,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 fn paint_gpui_line_plan(
@@ -656,9 +729,40 @@ pub(super) fn stroke_line(
             start_bar,
             end_bar,
         } => {
+            let px_len = (polyline_length(&spine) * scale).round() as u32;
+            let anchor = dimension_anchor(&spine, style.size, 1.0);
             stroke_polyline(pixmap, &spine, style.size);
             stroke_polyline(pixmap, &[start_bar.0, start_bar.1], style.size);
             stroke_polyline(pixmap, &[end_bar.0, end_bar.1], style.size);
+            if px_len > 0 {
+                let label = format!("{px_len} px");
+                let font_px = (11.0 * scale).max(9.0);
+                let text_w = measure_line_width(&label, font_px);
+                let pad_x = (5.0 * scale).max(4.0);
+                let pad_y = (2.5 * scale).max(2.0);
+                let pw = text_w + pad_x * 2.0;
+                let ph = font_px * 1.25 + pad_y * 2.0;
+                let cx_px = anchor[0] * scale;
+                let cy_px = anchor[1] * scale;
+                fill_rounded_rect(
+                    pixmap,
+                    cx_px - pw * 0.5,
+                    cy_px - ph * 0.5,
+                    pw,
+                    ph,
+                    ph * 0.5,
+                    rgba(style.color),
+                );
+                draw_label(
+                    pixmap,
+                    cx_px,
+                    cy_px,
+                    &label,
+                    font_px,
+                    rgba(contrast_rgb(style.color)),
+                    true,
+                );
+            }
         }
     }
 }
