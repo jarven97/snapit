@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui_kit::{Bounds, DisplayId, Pixels, Point, RenderImage, px, size};
+use gpui_kit::{Bounds, DisplayId, Pixels, Point, RenderImage, point, px, size};
 use snapit_capture::{Region, RgbaImage, RgbaWarmer, Screenshot, WindowInfo};
 
 use super::hover::{ElementQuery, region_bounds, snap_window_region, window_index_at};
@@ -235,6 +235,22 @@ impl SessionFrame {
 
     pub fn display_bounds(&self) -> Bounds<Pixels> {
         self.display_bounds
+    }
+
+    /// Global virtual-desktop bounds of this display in logical overlay pixels.
+    /// GPUI's `PlatformDisplay::bounds()` reports a `(0, 0)` origin on macOS,
+    /// so we take the real desktop origin from `MonitorInfo`.
+    pub fn desktop_bounds(&self) -> Bounds<Pixels> {
+        let monitor = self.frame.shot.monitor();
+        let factor = self.units_per_px().max(0.01);
+        let origin = if cfg!(target_os = "macos") {
+            point(px(monitor.x as f32), px(monitor.y as f32))
+        } else if self.display_bounds.origin.x != px(0.) || self.display_bounds.origin.y != px(0.) {
+            self.display_bounds.origin
+        } else {
+            point(px(monitor.x as f32 / factor), px(monitor.y as f32 / factor))
+        };
+        Bounds::new(origin, self.display_bounds.size)
     }
 
     pub fn monitor_id(&self) -> u32 {
