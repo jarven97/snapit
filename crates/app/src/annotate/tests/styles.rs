@@ -89,3 +89,36 @@ fn multiline_and_styled_text_bakes_every_variant() {
         assert!(painted > 60, "{style:?} should paint visible pixels");
     }
 }
+
+#[test]
+fn step_letters_callout_tail_and_reset_counter_work() {
+    assert_eq!(StepStyle::Letter.format_label(1), "A");
+    assert_eq!(StepStyle::Letter.format_label(26), "Z");
+    assert_eq!(StepStyle::Letter.format_label(27), "AA");
+
+    let mut layer = Layer::default();
+    layer.set_tool(Tool::Step);
+    layer.set_step_style(StepStyle::LetterCallout);
+    layer.pointer_down(40.0, 40.0);
+    layer.pointer_down(90.0, 40.0);
+    layer.reset_step_counter();
+    layer.pointer_down(140.0, 40.0);
+
+    let nums: Vec<u32> = layer
+        .committed()
+        .iter()
+        .map(|s| match s {
+            Shape::Step { number, tail, .. } => {
+                assert!(tail.is_some());
+                *number
+            }
+            _ => panic!("expected Step"),
+        })
+        .collect();
+    assert_eq!(nums, vec![1, 2, 1]);
+
+    let mut img = solid(180, 90, [0, 0, 0, 255]);
+    bake(&mut img, layer.committed(), 1.0);
+    let painted = img.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count();
+    assert!(painted > 400);
+}

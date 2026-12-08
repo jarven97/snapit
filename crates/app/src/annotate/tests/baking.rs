@@ -44,6 +44,8 @@ fn hdr_step_leaves_uncovered_samples_untouched() {
         &[Shape::Step {
             at: [8.0, 8.0],
             number: 1,
+            step_style: StepStyle::Number,
+            tail: None,
             style: Style {
                 color: 0xEF4444,
                 size: 3.0,
@@ -674,6 +676,8 @@ fn baked_step_number_is_centered_in_its_circle() {
         let shapes = [Shape::Step {
             at: [64.0, 64.0],
             number,
+            step_style: StepStyle::Number,
+            tail: None,
             style: Style {
                 color: 0xEF4444,
                 size: 20.0,

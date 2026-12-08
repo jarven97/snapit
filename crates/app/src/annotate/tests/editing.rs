@@ -313,6 +313,8 @@ fn only_irregular_shapes_keep_the_selection_outline() {
     assert!(!outlined(Shape::Step {
         at: [20.0, 20.0],
         number: 1,
+        step_style: StepStyle::Number,
+        tail: None,
         style,
     }));
 }

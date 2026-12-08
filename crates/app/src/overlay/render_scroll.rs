@@ -282,6 +282,35 @@ impl OverlayView {
                             });
                         })
                     },
+                    current_step_style: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::StepStyle::Number, Layer::step_style),
+                    on_select_step_style: {
+                        let step_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            step_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_step_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
+                    on_reset_step: Some({
+                        let reset_overlay = overlay.clone();
+                        Box::new(move |_, _, cx| {
+                            reset_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.reset_scroll_annotation_step_counter(cx)
+                                    });
+                                }
+                            });
+                        })
+                    }),
                     current_path: controller
                         .read(cx)
                         .scroll_annotations()

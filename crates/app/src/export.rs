@@ -542,6 +542,8 @@ mod tests {
             Arc::new(vec![Shape::Step {
                 at: [20.0, 16.0],
                 number: 2,
+                step_style: crate::annotate::StepStyle::Number,
+                tail: None,
                 style: crate::annotate::Style {
                     color: 0xEF4444,
                     size: 4.0,

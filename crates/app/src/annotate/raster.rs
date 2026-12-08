@@ -13,8 +13,9 @@ use super::line::stroke_line;
 use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
-use super::raster_text::{draw_label, draw_text_styled};
-use super::{Shape, Style, WHITE};
+use super::raster_text::draw_text_styled;
+use super::step::draw_step_styled;
+use super::{Shape, Style};
 
 /// Rasterize committed shapes onto a cropped RGBA bitmap using a tight
 /// dirty-rect overlay so large canvases do not clone or scan untouched pixels.
@@ -364,9 +365,22 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             text_style,
             style,
         } => draw_text_styled(layer, *at, text, *text_style, scale, style.size, style.color),
-        Shape::Step { at, number, style } => {
-            draw_step(layer, *at, *number, scale, style.size, style.color)
-        }
+        Shape::Step {
+            at,
+            number,
+            step_style,
+            tail,
+            style,
+        } => draw_step_styled(
+            layer,
+            *at,
+            *number,
+            *step_style,
+            *tail,
+            scale,
+            style.size,
+            style.color,
+        ),
         Shape::Mosaic { .. } => unreachable!(),
     }
 }
@@ -648,21 +662,5 @@ fn stroke_pen(
     }
 }
 
-fn draw_step(pixmap: &mut Pixmap, at: [f32; 2], number: u32, scale: f32, radius: f32, color: u32) {
-    let cx = at[0] * scale;
-    let cy = at[1] * scale;
-    let r = (radius * scale).max(6.0);
-    if let Some(path) = SkiaPath::from_circle(cx, cy, r) {
-        pixmap.fill_path(
-            &path,
-            &paint_color(color),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-    let label = number.to_string();
-    let label_size = (radius * 0.9 * scale).max(8.0);
-    draw_label(pixmap, cx, cy, &label, label_size, WHITE, true);
-}
+
 

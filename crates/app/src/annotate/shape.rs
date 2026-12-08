@@ -2,7 +2,7 @@
 
 use snapit_store::{
     AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle,
-    RectStyle, TextStyle,
+    RectStyle, StepStyle, TextStyle,
 };
 
 use super::arrow::*;
@@ -145,6 +145,8 @@ pub enum Shape {
     Step {
         at: [f32; 2],
         number: u32,
+        step_style: StepStyle,
+        tail: Option<[f32; 2]>,
         style: Style,
     },
 }
@@ -284,12 +286,19 @@ impl Shape {
                 let (w, h) = text_extents(text, *text_style, style.size);
                 (at[0], at[1], w, h)
             }
-            Self::Step { at, style, .. } => (
-                at[0] - style.size,
-                at[1] - style.size,
-                style.size * 2.0,
-                style.size * 2.0,
-            ),
+            Self::Step { at, tail, style, .. } => {
+                let mut min_x = at[0] - style.size;
+                let mut min_y = at[1] - style.size;
+                let mut max_x = at[0] + style.size;
+                let mut max_y = at[1] + style.size;
+                if let Some(tip) = tail {
+                    min_x = min_x.min(tip[0]);
+                    min_y = min_y.min(tip[1]);
+                    max_x = max_x.max(tip[0]);
+                    max_y = max_y.max(tip[1]);
+                }
+                (min_x, min_y, max_x - min_x, max_y - min_y)
+            }
         }
     }
 
@@ -334,9 +343,17 @@ impl Shape {
                     p[1] += dy;
                 }
             }
-            Self::Text { at, .. } | Self::Step { at, .. } => {
+            Self::Text { at, .. } => {
                 at[0] += dx;
                 at[1] += dy;
+            }
+            Self::Step { at, tail, .. } => {
+                at[0] += dx;
+                at[1] += dy;
+                if let Some(tip) = tail {
+                    tip[0] += dx;
+                    tip[1] += dy;
+                }
             }
         }
     }
@@ -443,14 +460,19 @@ impl Shape {
                 let (w, h) = text_extents(text, *text_style, style.size);
                 (at[0] - 4.0, at[1] - 4.0, w + 8.0, h + 8.0)
             }
-            Self::Step { at, style, .. } => {
+            Self::Step { at, tail, style, .. } => {
                 let r = style.size;
-                (
-                    at[0] - r - 4.0,
-                    at[1] - r - 4.0,
-                    r * 2.0 + 8.0,
-                    r * 2.0 + 8.0,
-                )
+                let mut min_x = at[0] - r;
+                let mut min_y = at[1] - r;
+                let mut max_x = at[0] + r;
+                let mut max_y = at[1] + r;
+                if let Some(tip) = tail {
+                    min_x = min_x.min(tip[0]);
+                    min_y = min_y.min(tip[1]);
+                    max_x = max_x.max(tip[0]);
+                    max_y = max_y.max(tip[1]);
+                }
+                (min_x - 4.0, min_y - 4.0, max_x - min_x + 8.0, max_y - min_y + 8.0)
             }
         }
     }

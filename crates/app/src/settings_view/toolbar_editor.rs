@@ -496,47 +496,22 @@ impl SettingsView {
                                             &size_slider,
                                             Some(capture_toolbar::ArrowStyleControls {
                                                 current_rect_style: annotations.rect_style,
-                                                on_select_rect_style: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.rect_style = style;
-                                                    });
-                                                }),
+                                                on_select_rect_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.rect_style = s)),
                                                 current: annotations.arrow_style,
-                                                on_select: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.arrow_style = style;
-                                                    });
-                                                }),
+                                                on_select: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_style = s)),
                                                 current_line_style: annotations.line_style,
-                                                on_select_line_style: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.line_style = style;
-                                                    });
-                                                }),
+                                                on_select_line_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.line_style = s)),
                                                 current_pen_style: annotations.pen_style,
-                                                on_select_pen_style: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.pen_style = style;
-                                                    });
-                                                }),
+                                                on_select_pen_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.pen_style = s)),
                                                 current_mosaic_style: annotations.mosaic_style,
-                                                on_select_mosaic_style: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.mosaic_style = style;
-                                                    });
-                                                }),
+                                                on_select_mosaic_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.mosaic_style = s)),
                                                 current_text_style: annotations.text_style,
-                                                on_select_text_style: Box::new(move |style, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.text_style = style;
-                                                    });
-                                                }),
+                                                on_select_text_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.text_style = s)),
+                                                current_step_style: annotations.step_style,
+                                                on_select_step_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.step_style = s)),
+                                                on_reset_step: None,
                                                 current_path: annotations.arrow_path,
-                                                on_select_path: Box::new(move |path, _, _, cx| {
-                                                    AppSettings::update(cx, |config| {
-                                                        config.annotations.arrow_path = path;
-                                                    });
-                                                }),
+                                                on_select_path: Box::new(|p, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_path = p)),
                                             }),
                                             None,
                                             &theme,
