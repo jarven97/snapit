@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::Button,
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem},
@@ -211,6 +211,17 @@ fn drop_on_pool(payload: ToolbarDragPayload, pool_pos: Option<usize>, cx: &mut A
     });
 }
 
+fn reset_toolbar(cx: &mut App) {
+    log::info!("settings: reset screenshot toolbar layout");
+    AppSettings::update(cx, |config| {
+        config.capture.toolbar.reset();
+        config
+            .capture
+            .toolbar
+            .sync_annotation_toolbar(&mut config.annotations);
+    });
+}
+
 impl SettingsView {
     pub(super) fn toolbar_group(&self, view: &Entity<SettingsView>) -> SettingGroup {
         let toolbar_view = view.clone();
@@ -223,6 +234,7 @@ impl SettingsView {
                         let theme = cx.theme().clone();
                         let config = AppSettings::get(cx);
                         let toolbar = config.capture.toolbar.clone();
+                        let is_default = toolbar.is_default();
                         let annotations = config.annotations.clone();
                         let slots_len = toolbar.slots.len();
                         let visible_count = toolbar.visible_item_count();
@@ -467,10 +479,24 @@ impl SettingsView {
                                             .child(t!("settings.toolbar.active_title").to_string()),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(t!("settings.toolbar.active_hint").to_string()),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(t!("settings.toolbar.active_hint").to_string()),
+                                            )
+                                            .child(
+                                                Button::new("tb-reset")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .icon(LucideIcon::RotateCcw)
+                                                    .label(t!("settings.toolbar.reset").to_string())
+                                                    .disabled(is_default)
+                                                    .on_click(|_, _, cx| reset_toolbar(cx)),
+                                            ),
                                     ),
                             )
                             .child(
@@ -754,16 +780,7 @@ impl SettingsView {
                     })
                     .on_reset(
                         |cx: &App| !AppSettings::get(cx).capture.toolbar.is_default(),
-                        move |_, cx: &mut App| {
-                            log::info!("settings: reset screenshot toolbar layout");
-                            AppSettings::update(cx, |config| {
-                                config.capture.toolbar.reset();
-                                config
-                                    .capture
-                                    .toolbar
-                                    .sync_annotation_toolbar(&mut config.annotations);
-                            });
-                        },
+                        |_, cx: &mut App| reset_toolbar(cx),
                     ),
                 )
                 .description(t!("settings.toolbar.desc").to_string())
