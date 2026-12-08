@@ -87,7 +87,7 @@ impl CaptureSession {
 
     /// Crops a single selection that spans 2+ displays onto one transparent
     /// canvas at the highest intersecting display's `physical_scale`.
-    fn crop_cross_display(&self, selection: Selection) -> Option<(RgbaImage, Bounds<Pixels>, f32)> {
+    pub(super) fn crop_cross_display(&self, selection: Selection) -> Option<(RgbaImage, Bounds<Pixels>, f32)> {
         let bounds = selection.bounds();
         let mut pieces = Vec::new();
         let mut target_scale = 0.0_f32;

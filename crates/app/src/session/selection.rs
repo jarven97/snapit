@@ -271,39 +271,62 @@ impl CaptureSession {
         cx.notify();
     }
 
-    /// Combine the collected regions into one selection. Only regions on the
-    /// same display share a screen coordinate space; a collection spanning
-    /// displays keeps the separate-region behavior.
+    /// Combine the collected regions into one selection in `base_frame_ix`'s
+    /// virtual-desktop coordinate space so cross-display Shift multi-selections
+    /// can be annotated and exported just like single-display selections.
     fn compose(&mut self) {
         let regions = self.committed_selections();
-        let Some(frame_ix) = regions.first().map(|region| region.frame_ix) else {
+        let Some(base_frame_ix) = regions.first().map(|region| region.frame_ix) else {
             return;
         };
-        if regions.len() < 2 || regions.iter().any(|region| region.frame_ix != frame_ix) {
+        if regions.len() < 2 {
             return;
         }
-        let Some(frame) = self.frames.get(frame_ix).and_then(Option::as_ref) else {
-            return;
-        };
-        let mut origin = regions[0].bounds().origin;
+        let target_scale = regions
+            .iter()
+            .filter_map(|selection| self.frames.get(selection.frame_ix).and_then(Option::as_ref))
+            .map(SessionFrame::physical_scale)
+            .fold(0.0_f32, f32::max);
+        let target_scale = if target_scale > 0.0 { target_scale } else { 1.0 };
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
         let mut crops = Vec::with_capacity(regions.len());
         for region in &regions {
-            let bounds = region.bounds();
-            if bounds.origin.x < origin.x {
-                origin.x = bounds.origin.x;
-            }
-            if bounds.origin.y < origin.y {
-                origin.y = bounds.origin.y;
-            }
-            let Some(image) = frame.frame.shot.crop(frame.to_region(bounds)) else {
+            let b = region.bounds();
+            let delta = self.frame_offset(region.frame_ix, base_frame_ix);
+            let mapped = Bounds::new(point(b.origin.x + delta.x, b.origin.y + delta.y), b.size);
+            min_x = min_x.min(mapped.origin.x.as_f32());
+            min_y = min_y.min(mapped.origin.y.as_f32());
+
+            let Some(frame) = self.frames.get(region.frame_ix).and_then(Option::as_ref) else {
                 return;
             };
-            crops.push((bounds, image));
+            let mut image = if let Some((img, _, _)) = self.crop_cross_display(*region) {
+                img
+            } else {
+                let Some(img) = frame.frame.shot.crop(frame.to_region(b)) else {
+                    return;
+                };
+                img
+            };
+            let dst_w = (b.size.width.as_f32() * target_scale).round().max(1.0) as u32;
+            let dst_h = (b.size.height.as_f32() * target_scale).round().max(1.0) as u32;
+            if image.width() != dst_w || image.height() != dst_h {
+                image = image::imageops::resize(
+                    &image,
+                    dst_w,
+                    dst_h,
+                    image::imageops::FilterType::Lanczos3,
+                );
+            }
+            crops.push((mapped, image));
         }
-        let (image, composed) = compose_at_positions(crops, frame.physical_scale());
+        let origin = point(px(min_x), px(min_y));
+        let (image, composed) = compose_at_positions(crops, target_scale);
         let bounds = Bounds::new(origin, composed.size);
         self.selection = Some(Selection {
-            frame_ix,
+            frame_ix: base_frame_ix,
             anchor: bounds.origin,
             head: point(
                 bounds.origin.x + bounds.size.width,
@@ -315,16 +338,11 @@ impl CaptureSession {
         });
         self.extra_selections.clear();
         self.annotations.clear();
-        let scale = regions
-            .iter()
-            .filter_map(|selection| self.frames.get(selection.frame_ix).and_then(Option::as_ref))
-            .map(SessionFrame::physical_scale)
-            .fold(0.1_f32, f32::max);
         self.composed = Some(Composed {
             regions,
             image,
             bounds,
-            scale,
+            scale: target_scale,
         });
     }
 
