@@ -137,6 +137,31 @@ fn format_duration(duration: Duration) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn click_through_ex_style(
+    style: isize,
+    layered: isize,
+    transparent: isize,
+    no_activate: isize,
+) -> isize {
+    style | layered | transparent | no_activate
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn interactive_ex_style(
+    style: isize,
+    layered: isize,
+    transparent: isize,
+    no_activate: isize,
+) -> isize {
+    style & !(layered | transparent | no_activate)
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn needs_layered_alpha(style: isize, no_redirection_bitmap: isize) -> bool {
+    (style & no_redirection_bitmap) == 0
+}
+
 /// Let pointer events fall through to whatever is underneath. macOS has a window
 /// flag for this; on Windows the extended style does the hit-testing.
 fn make_click_through(window: &mut Window) {
@@ -164,8 +189,9 @@ fn make_click_through(window: &mut Window) {
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+            GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
             WS_EX_TRANSPARENT,
         };
 
@@ -178,11 +204,23 @@ fn make_click_through(window: &mut Window) {
         let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            // On Windows, `WS_EX_TRANSPARENT` only makes a top-level window
+            // click-through when combined with `WS_EX_LAYERED`. GPUI creates
+            // DirectComposition windows with `WS_EX_NOREDIRECTIONBITMAP`, which
+            // stays visible with `WS_EX_LAYERED` without a redirection bitmap.
             SetWindowLongPtrW(
                 hwnd,
                 GWL_EXSTYLE,
-                style | WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize,
+                click_through_ex_style(
+                    style,
+                    WS_EX_LAYERED as isize,
+                    WS_EX_TRANSPARENT as isize,
+                    WS_EX_NOACTIVATE as isize,
+                ),
             );
+            if needs_layered_alpha(style, WS_EX_NOREDIRECTIONBITMAP as isize) {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
@@ -224,7 +262,7 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+            SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
         };
 
         let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
@@ -239,7 +277,12 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
             SetWindowLongPtrW(
                 hwnd,
                 GWL_EXSTYLE,
-                style & !(WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize),
+                interactive_ex_style(
+                    style,
+                    WS_EX_LAYERED as isize,
+                    WS_EX_TRANSPARENT as isize,
+                    WS_EX_NOACTIVATE as isize,
+                ),
             );
             SetWindowPos(
                 hwnd,
@@ -254,6 +297,35 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = window;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{click_through_ex_style, interactive_ex_style, needs_layered_alpha};
+
+    const LAYERED: isize = 0x0008_0000;
+    const TRANSPARENT: isize = 0x0000_0020;
+    const NO_ACTIVATE: isize = 0x0800_0000;
+    const NO_REDIRECTION_BITMAP: isize = 0x0020_0000;
+    const TOPMOST: isize = 0x0000_0008;
+
+    #[test]
+    fn windows_click_through_sets_layered_with_transparent_and_restores_cleanly() {
+        let base = TOPMOST | NO_REDIRECTION_BITMAP;
+        let through = click_through_ex_style(base, LAYERED, TRANSPARENT, NO_ACTIVATE);
+        assert_ne!(through & LAYERED, 0, "WS_EX_LAYERED is required for click-through");
+        assert_ne!(through & TRANSPARENT, 0);
+        assert_ne!(through & NO_ACTIVATE, 0);
+        assert_ne!(through & TOPMOST, 0, "unrelated exstyle bits must remain intact");
+        assert!(
+            !needs_layered_alpha(base, NO_REDIRECTION_BITMAP),
+            "DirectComposition windows with WS_EX_NOREDIRECTIONBITMAP skip SetLayeredWindowAttributes"
+        );
+        assert!(needs_layered_alpha(TOPMOST, NO_REDIRECTION_BITMAP));
+
+        let restored = interactive_ex_style(through, LAYERED, TRANSPARENT, NO_ACTIVATE);
+        assert_eq!(restored, base);
+    }
 }
 
 /// Prepare a window that covers the recorded display: keep it out of the
