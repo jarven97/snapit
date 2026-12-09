@@ -230,6 +230,17 @@ pub(super) mod macos_window {
         }
     }
 
+    /// Removes the native drop shadow from a pinned-image window and returns the
+    /// macOS system corner radius (10pt) for GPUI-side clipping.
+    pub fn configure_pin_window(window: &mut Window) -> f32 {
+        if let Some(native_window) = native_window(window) {
+            unsafe {
+                let _: () = msg_send![native_window, setHasShadow: Bool::NO];
+            }
+        }
+        10.0
+    }
+
     pub fn sync_typing_ime(window: &mut Window, typing: bool, cx: &mut App) {
         let Some((native_view, native_window)) = native_view_and_window(window) else {
             return;
@@ -490,10 +501,14 @@ pub(super) mod macos_window {
 pub(super) mod windows_window {
     use gpui_kit::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP,
-        WS_SYSMENU, WS_THICKFRAME,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_BORDER, WS_CAPTION,
+        WS_DLGFRAME, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     /// GPUI 在 Windows 上创建 `WindowKind::PopUp` 时使用 `dwStyle = 0`（`WS_OVERLAPPED`）
@@ -549,6 +564,111 @@ pub(super) mod windows_window {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
+    }
+
+    /// Strips native Win32 frame/DWM drop shadow and DWM rounding from a pin
+    /// window, returning the OS-aligned corner radius (`8.0` on Windows 11
+    /// build >= 22000, `0.0` on Windows 10) for GPUI-side clipping.
+    pub fn configure_pin_window(window: &mut Window) -> f32 {
+        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
+            return windows_system_corner_radius();
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return windows_system_corner_radius();
+        };
+        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
+        let frame_bits = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU;
+        let preference = DWMWCP_DONOTROUND;
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let borderless = (style & !(frame_bits as isize)) | (WS_POPUP as isize);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, borderless);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&preference as *const i32).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        windows_system_corner_radius()
+    }
+
+    fn windows_system_corner_radius() -> f32 {
+        #[repr(C)]
+        struct OsVersionInfoExW {
+            dw_os_version_info_size: u32,
+            dw_major_version: u32,
+            dw_minor_version: u32,
+            dw_build_number: u32,
+            dw_platform_id: u32,
+            sz_csd_version: [u16; 128],
+            w_service_pack_major: u16,
+            w_service_pack_minor: u16,
+            w_suite_mask: u16,
+            w_product_type: u8,
+            w_reserved: u8,
+        }
+
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoExW) -> i32;
+
+        const NTDLL: &[u16] = &[
+            b'n' as u16,
+            b't' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
+        ];
+        unsafe {
+            let module = GetModuleHandleW(NTDLL.as_ptr());
+            if module.is_null() {
+                return 0.0;
+            }
+            let Some(proc) = GetProcAddress(module, c"RtlGetVersion".as_ptr().cast()) else {
+                return 0.0;
+            };
+            let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+            let mut info: OsVersionInfoExW = std::mem::zeroed();
+            info.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoExW>() as u32;
+            if rtl_get_version(&mut info) == 0 {
+                return super::windows_corner_radius_for_build(info.dw_build_number);
+            }
+        }
+        0.0
+    }
+}
+
+/// Maps Windows OS build numbers to the system window corner radius (`8.0` on
+/// Windows 11 build >= 22000, `0.0` on Windows 10 and earlier).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn windows_corner_radius_for_build(build: u32) -> f32 {
+    if build >= 22000 { 8.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_corner_radius_for_build;
+
+    #[test]
+    fn windows_pin_corner_radius_follows_os_build() {
+        assert_eq!(windows_corner_radius_for_build(0), 0.0);
+        assert_eq!(windows_corner_radius_for_build(19045), 0.0);
+        assert_eq!(windows_corner_radius_for_build(21999), 0.0);
+        assert_eq!(windows_corner_radius_for_build(22000), 8.0);
+        assert_eq!(windows_corner_radius_for_build(26100), 8.0);
     }
 }
 
