@@ -201,7 +201,7 @@ ocr.copy: "复制文字"
 ocr.empty: "未识别到文字"
 ocr.copied: "已复制识别结果"
 
-overlay.tool.rect: "矩形"
+overlay.tool.rect: "形状"
 overlay.tool.arrow: "箭头"
 overlay.tool.line: "直线"
 overlay.tool.pen: "画笔"
