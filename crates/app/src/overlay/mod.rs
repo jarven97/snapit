@@ -161,7 +161,9 @@ const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 25;
 pub(crate) fn set_floating_window_level(window: &mut Window) {
     #[cfg(target_os = "macos")]
     macos_window::set_window_level(window, FLOATING_WINDOW_LEVEL);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows_window::raise_topmost(window);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = window;
 }
 
