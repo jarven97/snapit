@@ -167,6 +167,24 @@ pub(crate) fn set_floating_window_level(window: &mut Window) {
     let _ = window;
 }
 
+/// 配置贴图（Pin）浮窗的原生外观：去掉系统阴影并返回与当前操作系统对齐的圆角半径
+/// （macOS 10pt、Windows 11 8px、Windows 10 及其他 0px）。
+pub(crate) fn configure_pin_window(window: &mut Window) -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::configure_pin_window(window)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_window::configure_pin_window(window)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = window;
+        0.0
+    }
+}
+
 /// 预建浮层在冻结帧到达前先以零 alpha 上屏（仅 macOS），让 GPUI 提前建好
 /// surface，又不闪出窗口底色。Windows 的窗口在首帧之前就已显示，所以它在
 /// 冻结完成后才创建浮层。

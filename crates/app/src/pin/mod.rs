@@ -280,6 +280,7 @@ pub struct PinView {
     natural: Size<Pixels>,
     zoom: f32,
     opacity: f32,
+    corner_radius: f32,
     scrollable: bool,
     scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
@@ -296,6 +297,7 @@ impl PinView {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::overlay::set_floating_window_level(window);
+        let corner_radius = crate::overlay::configure_pin_window(window);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let (width, height) = image.dimensions();
@@ -323,6 +325,7 @@ impl PinView {
             natural,
             zoom,
             opacity: 1.0,
+            corner_radius,
             scrollable,
             scroll_handle: ScrollHandle::new(),
             focus_handle,
@@ -518,6 +521,9 @@ impl PinView {
         if event.click_count >= 2 {
             crate::overlay::close_window(window);
         } else {
+            #[cfg(target_os = "windows")]
+            crate::recording_bar::native_drag(window);
+            #[cfg(not(target_os = "windows"))]
             window.start_window_move();
         }
     }
@@ -694,6 +700,9 @@ impl Render for PinView {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
+            .when(self.corner_radius > 0.0, |this| {
+                this.rounded(px(self.corner_radius)).overflow_hidden()
+            })
             .opacity(self.opacity)
             .cursor_move()
             .on_action(
@@ -766,18 +775,6 @@ impl Render for PinView {
                         .text_sm()
                         .text_color(theme.danger)
                         .child(error.clone()),
-                )
-            })
-            // Windows has no programmatic window drag; give it a caption strip.
-            .when(cfg!(target_os = "windows"), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(12.))
-                        .window_control_area(gpui_kit::WindowControlArea::Drag),
                 )
             })
     }
