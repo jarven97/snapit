@@ -201,7 +201,7 @@ ocr.copy: "Copy Text"
 ocr.empty: "No text recognized"
 ocr.copied: "Result copied"
 
-overlay.tool.rect: "Rectangle"
+overlay.tool.rect: "Shape"
 overlay.tool.arrow: "Arrow"
 overlay.tool.line: "Line"
 overlay.tool.pen: "Pen"
