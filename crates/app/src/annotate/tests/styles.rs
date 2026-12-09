@@ -188,6 +188,68 @@ fn loupe_magnifies_source_region_onto_lens_with_leader() {
 }
 
 #[test]
+fn loupe_bicubic_and_hdr_baking_preserve_smooth_gradients() {
+    // Smooth horizontal gradient around x = 40: bicubic 2.2x magnification
+    // should produce smoothly increasing samples rather than coarse nearest blocks.
+    let mut sdr = RgbaImage::from_fn(200, 120, |x, _| {
+        let v = (x.min(100) * 2).min(255) as u8;
+        Rgba([v, v, v, 255])
+    });
+    let loupe = Shape::Loupe {
+        source: [40.0, 60.0],
+        lens: [140.0, 60.0],
+        style: Style {
+            color: 0x3B82F6,
+            size: 30.0,
+        },
+    };
+    bake(&mut sdr, std::slice::from_ref(&loupe), 1.0);
+    let samples: Vec<u8> = (128..=152).step_by(2).map(|x| sdr.get_pixel(x, 60).0[0]).collect();
+    assert!(
+        samples.windows(2).all(|w| w[1] >= w[0]),
+        "bicubic loupe should remain monotonic across a smooth gradient: {samples:?}"
+    );
+    let unique: std::collections::BTreeSet<u8> = samples.iter().copied().collect();
+    assert!(
+        unique.len() >= 10,
+        "bicubic loupe should interpolate smoothly without coarse stepping: {samples:?}"
+    );
+
+    // HDR bilinear loupe magnifies bright source pixels onto the lens center.
+    let width = 160u32;
+    let height = 100u32;
+    let mut raw = vec![0u8; (width * height * 6) as usize];
+    let bright = snapit_capture::f32_to_f16_bits(2.0).to_le_bytes();
+    for y in 42..58 {
+        for x in 22..38 {
+            let idx = ((y * width + x) * 6) as usize;
+            raw[idx + 2..idx + 4].copy_from_slice(&bright);
+        }
+    }
+    let hdr = snapit_capture::HdrImage::new(width, height, raw, 80.0);
+    let baked = bake_hdr(
+        hdr,
+        &[Shape::Loupe {
+            source: [30.0, 50.0],
+            lens: [115.0, 50.0],
+            style: Style {
+                color: 0x3B82F6,
+                size: 28.0,
+            },
+        }],
+        1.0,
+    )
+    .expect("bake HDR loupe");
+    let bytes = baked.into_bytes();
+    let center_idx = ((50 * width + 115) * 6) as usize;
+    let green = snapit_capture::f16_bits_to_f32(u16::from_le_bytes([
+        bytes[center_idx + 2],
+        bytes[center_idx + 3],
+    ]));
+    assert!(green > 1.5, "expected HDR green > 1.5 at lens center, got {green}");
+}
+
+#[test]
 fn bar_ends_ruler_bakes_pixel_dimension_label() {
     let mut solid_img = solid(200, 100, [0, 0, 0, 255]);
     let mut ruler_img = solid(200, 100, [0, 0, 0, 255]);

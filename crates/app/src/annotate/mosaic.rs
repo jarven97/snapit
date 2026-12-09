@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Bounds, Pixels, Point, Window, fill, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, RenderImage, Window, fill, point, px, size};
 use snapit_capture::{ImageSource, RgbaImage, f16_bits_to_f32, f32_to_f16_bits};
 
 use super::{MIN_SPAN, aabb};
@@ -255,6 +255,7 @@ pub(crate) struct MosaicCache {
     pub(super) entries: Vec<(MosaicKey, Arc<[MosaicBlock]>)>,
     max_bytes: usize,
     max_blocks: usize,
+    loupes: Vec<(u64, Arc<RenderImage>)>,
 }
 
 impl Default for MosaicCache {
@@ -270,12 +271,14 @@ impl MosaicCache {
     /// hundreds of thousands of blocks. Keep both a byte and a block budget.
     const MAX_BYTES: usize = 4 * 1024 * 1024;
     const MAX_BLOCKS: usize = 16_384;
+    const KEEP_LOUPES: usize = 4;
 
     pub(super) fn with_limits(max_bytes: usize, max_blocks: usize) -> Self {
         Self {
             entries: Vec::new(),
             max_bytes,
             max_blocks,
+            loupes: Vec::new(),
         }
     }
 
@@ -331,10 +334,32 @@ impl MosaicCache {
         blocks
     }
 
+    pub(super) fn loupe_image(
+        &mut self,
+        key: u64,
+        window: &mut Window,
+        build: impl FnOnce() -> Arc<RenderImage>,
+    ) -> Arc<RenderImage> {
+        if let Some(ix) = self.loupes.iter().position(|(hit, _)| *hit == key) {
+            let entry = self.loupes.remove(ix);
+            let img = Arc::clone(&entry.1);
+            self.loupes.push(entry);
+            return img;
+        }
+        let img = build();
+        while self.loupes.len() >= Self::KEEP_LOUPES {
+            let (_, evicted) = self.loupes.remove(0);
+            let _ = window.drop_image(evicted);
+        }
+        self.loupes.push((key, Arc::clone(&img)));
+        img
+    }
+
     /// Nothing on screen needs the source pixels any more, so the sampled
     /// colours can go too: a large mosaic holds a few megabytes of them.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.loupes.clear();
     }
 }
 

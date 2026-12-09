@@ -1,18 +1,46 @@
-//! Circular magnifying loupe annotation: live GPUI preview and SDR/HDR raster baking.
+//! Circular magnifying loupe annotation: crisp live GPUI preview and SDR/HDR raster baking.
 
-use gpui_kit::{Bounds, PathBuilder, Pixels, Point, Window, fill, point, px, rgb, size};
+use std::sync::Arc;
+
+use gpui_kit::{
+    Bounds, Corners, PathBuilder, Pixels, Point, RenderImage, Window, fill, point, px, rgb, size,
+};
 use snapit_capture::{RgbaImage, f16_bits_to_f32, f32_to_f16_bits};
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder as SkiaPath, Pixmap, Stroke, Transform};
 
 use super::geom::length;
-use super::mosaic::MosaicSource;
+use super::mosaic::{MosaicCache, MosaicImage, MosaicSource};
 use super::paint::gpui_pt;
 use super::raster::rgba;
 use super::Style;
 
 pub(super) const LOUPE_ZOOM: f32 = 2.5;
 
-/// Paints a circular magnified loupe on the live GPUI canvas using `source`.
+fn loupe_cache_hash(
+    source_pt: [f32; 2],
+    radius: f32,
+    diam_px: u32,
+    source: MosaicSource<'_>,
+) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0100_0000_01B3);
+    };
+    let q = |f: f32| (f64::from(f) * 100.0).round() as i64 as u64;
+    mix(q(source_pt[0]));
+    mix(q(source_pt[1]));
+    mix(q(radius));
+    mix(u64::from(diam_px));
+    mix(source.stamp);
+    mix(q(source.pixels_per_logical_unit));
+    mix(q(source.origin[0]));
+    mix(q(source.origin[1]));
+    h
+}
+
+/// Paints a crisp circular magnified loupe on the live GPUI canvas using a
+/// physical-resolution cached `RenderImage`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_gpui_loupe(
     window: &mut Window,
@@ -23,6 +51,7 @@ pub(super) fn paint_gpui_loupe(
     zoom: f32,
     source: Option<MosaicSource<'_>>,
     style: Style,
+    cache: &mut MosaicCache,
 ) {
     let r = radius * zoom;
     let src_r = (radius / LOUPE_ZOOM) * zoom;
@@ -53,77 +82,26 @@ pub(super) fn paint_gpui_loupe(
         );
     }
 
-    // Fill circular backdrop and sampled magnified pixels.
     let center = gpui_pt(origin, lens_screen);
     let rp = px(r);
-    window.paint_quad(
-        fill(
-            Bounds::new(point(center.x - rp, center.y - rp), size(rp * 2., rp * 2.)),
-            rgb(0x111827),
-        )
-        .corner_radii(rp),
-    );
+    let lens_bounds = Bounds::new(point(center.x - rp, center.y - rp), size(rp * 2., rp * 2.));
+
     if let Some(src) = source {
-        let ratio = src.pixels_per_logical_unit;
-        let src_r_logical = radius / LOUPE_ZOOM;
-        let band_storage: Option<(i32, RgbaImage)>;
-        let (img_ref, y_offset): (Option<&RgbaImage>, i32) = match src.image {
-            super::mosaic::MosaicImage::Memory(img) => (Some(img), 0),
-            super::mosaic::MosaicImage::Source(img_src) => {
-                if let Some(mem) = img_src.memory() {
-                    (Some(mem.as_ref()), 0)
-                } else {
-                    let y0 = (((source_pt[1] - src_r_logical - src.origin[1]) * ratio).floor()
-                        as i32)
-                        .clamp(0, img_src.height() as i32);
-                    let y1 = (((source_pt[1] + src_r_logical - src.origin[1]) * ratio).ceil()
-                        as i32)
-                        .clamp(y0, img_src.height() as i32);
-                    let rows = (y1 - y0).max(1) as u32;
-                    band_storage = img_src.read_rows(y0 as u32, rows).ok().map(|b| (y0, b));
-                    match band_storage.as_ref() {
-                        Some((off, b)) => (Some(b), *off),
-                        None => (None, 0),
-                    }
-                }
-            }
-        };
-        if let Some(img) = img_ref {
-            let cell = (r / 22.0).clamp(2.5, 5.0);
-            let steps = (r / cell).ceil() as i32;
-            let r2 = r * r;
-            let img_w = img.width() as i32;
-            let img_h = img.height() as i32;
-            for gy in -steps..=steps {
-                let dy_s = (gy as f32 + 0.5) * cell;
-                for gx in -steps..=steps {
-                    let dx_s = (gx as f32 + 0.5) * cell;
-                    if dx_s * dx_s + dy_s * dy_s > r2 {
-                        continue;
-                    }
-                    let logical_x = source_pt[0] + (dx_s / zoom) / LOUPE_ZOOM;
-                    let logical_y = source_pt[1] + (dy_s / zoom) / LOUPE_ZOOM;
-                    let sx = ((logical_x - src.origin[0]) * ratio).floor() as i32;
-                    let sy = ((logical_y - src.origin[1]) * ratio).floor() as i32 - y_offset;
-                    if sx < 0 || sy < 0 || sx >= img_w || sy >= img_h {
-                        continue;
-                    }
-                    let p = img.get_pixel(sx as u32, sy as u32).0;
-                    let color = gpui_kit::rgba(
-                        (u32::from(p[0]) << 24)
-                            | (u32::from(p[1]) << 16)
-                            | (u32::from(p[2]) << 8)
-                            | 0xFF,
-                    );
-                    let qx = origin.x + px(lens_screen[0] + gx as f32 * cell);
-                    let qy = origin.y + px(lens_screen[1] + gy as f32 * cell);
-                    window.paint_quad(fill(
-                        Bounds::new(point(qx, qy), size(px(cell + 0.3), px(cell + 0.3))),
-                        color,
-                    ));
-                }
-            }
-        }
+        let diam_px = ((2.0 * r * window.scale_factor()).ceil() as u32).clamp(16, 1024);
+        let key = loupe_cache_hash(source_pt, radius, diam_px, src);
+        let loupe_img: Arc<RenderImage> = cache.loupe_image(key, window, || {
+            build_loupe_render_image(src, source_pt, radius, diam_px)
+        });
+        let _ = window.paint_image(
+            lens_bounds,
+            lens_bounds,
+            Corners::all(px(0.)),
+            loupe_img,
+            0,
+            false,
+        );
+    } else {
+        window.paint_quad(fill(lens_bounds, rgb(0x111827)).corner_radii(rp));
     }
 
     // Crisp double ring: white outer halo + colored rim.
@@ -145,6 +123,95 @@ pub(super) fn paint_gpui_loupe(
     );
 }
 
+fn build_loupe_render_image(
+    src: MosaicSource<'_>,
+    source_pt: [f32; 2],
+    radius: f32,
+    diam_px: u32,
+) -> Arc<RenderImage> {
+    let ratio = src.pixels_per_logical_unit;
+    let src_r_logical = radius / LOUPE_ZOOM;
+    let band_storage: Option<(i32, RgbaImage)>;
+    let (img_ref, y_offset): (Option<&RgbaImage>, i32) = match src.image {
+        MosaicImage::Memory(img) => (Some(img), 0),
+        MosaicImage::Source(img_src) => {
+            if let Some(mem) = img_src.memory() {
+                (Some(mem.as_ref()), 0)
+            } else {
+                let margin = 3.0;
+                let y0 = (((source_pt[1] - src_r_logical - src.origin[1]) * ratio - margin).floor()
+                    as i32)
+                    .clamp(0, img_src.height() as i32);
+                let y1 = (((source_pt[1] + src_r_logical - src.origin[1]) * ratio + margin).ceil()
+                    as i32)
+                    .clamp(y0, img_src.height() as i32);
+                let rows = (y1 - y0).max(1) as u32;
+                band_storage = img_src.read_rows(y0 as u32, rows).ok().map(|b| (y0, b));
+                match band_storage.as_ref() {
+                    Some((off, b)) => (Some(b), *off),
+                    None => (None, 0),
+                }
+            }
+        }
+    };
+
+    let mut bgra = vec![0u8; (diam_px as usize) * (diam_px as usize) * 4];
+    let half = diam_px as f32 * 0.5;
+    let r_px = (half - 0.5).max(1.0);
+    let src_cx = (source_pt[0] - src.origin[0]) * ratio;
+    let src_cy = (source_pt[1] - src.origin[1]) * ratio - y_offset as f32;
+    let src_radius_px = src_r_logical * ratio;
+    let step_src = src_radius_px / r_px;
+
+    if let Some(img) = img_ref {
+        let img_w = img.width();
+        let img_h = img.height();
+        let raw = img.as_raw();
+        if img_w > 0 && img_h > 0 {
+            let max_x = (img_w - 1) as f32;
+            let max_y = (img_h - 1) as f32;
+            for py in 0..diam_px {
+                let dy = py as f32 + 0.5 - half;
+                let row_off = (py as usize * diam_px as usize) * 4;
+                for px_i in 0..diam_px {
+                    let dx = px_i as f32 + 0.5 - half;
+                    let dist = dx.hypot(dy);
+                    if dist > r_px + 0.5 {
+                        continue;
+                    }
+                    let cover = (r_px + 0.5 - dist).clamp(0.0, 1.0);
+                    let sx = src_cx + dx * step_src - 0.5;
+                    let sy = src_cy + dy * step_src - 0.5;
+                    let [r_c, g_c, b_c, _] = if sx < -0.5
+                        || sy < -0.5
+                        || sx > max_x + 0.5
+                        || sy > max_y + 0.5
+                    {
+                        [0x11, 0x18, 0x27, 255]
+                    } else {
+                        sample_bicubic_rgba(
+                            raw,
+                            img_w,
+                            img_h,
+                            sx.clamp(0.0, max_x),
+                            sy.clamp(0.0, max_y),
+                        )
+                    };
+                    let idx = row_off + px_i as usize * 4;
+                    bgra[idx] = b_c;
+                    bgra[idx + 1] = g_c;
+                    bgra[idx + 2] = r_c;
+                    bgra[idx + 3] = (cover * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+
+    let img = RgbaImage::from_raw(diam_px, diam_px, bgra)
+        .expect("loupe buffer dimensions match diameter");
+    crate::session::render_bgra(img)
+}
+
 fn stroke_gpui_circle(
     window: &mut Window,
     origin: Point<Pixels>,
@@ -157,7 +224,10 @@ fn stroke_gpui_circle(
     let mut pb = PathBuilder::stroke(width);
     for i in 0..=segs {
         let a = std::f32::consts::TAU * (i as f32) / (segs as f32);
-        let pt = gpui_pt(origin, [center[0] + radius * a.cos(), center[1] + radius * a.sin()]);
+        let pt = gpui_pt(
+            origin,
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin()],
+        );
         if i == 0 {
             pb.move_to(pt);
         } else {
@@ -170,7 +240,80 @@ fn stroke_gpui_circle(
     }
 }
 
-/// Bakes magnified circular pixels into an SDR RGBA image using bilinear sampling.
+/// Catmull-Rom cubic interpolation weight (`a = -0.5`).
+#[inline]
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+fn sample_bicubic_rgba(raw: &[u8], w: u32, h: u32, x: f32, y: f32) -> [u8; 4] {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let wx = catmull_rom_weights(x - ix as f32);
+    let wy = catmull_rom_weights(y - iy as f32);
+    let max_x = w as i32 - 1;
+    let max_y = h as i32 - 1;
+    let mut acc = [0.0_f32; 4];
+    for (ky, &wy_k) in wy.iter().enumerate() {
+        let sy = (iy + ky as i32 - 1).clamp(0, max_y) as u32;
+        let row = sy * w;
+        let mut row_acc = [0.0_f32; 4];
+        for (kx, &wx_k) in wx.iter().enumerate() {
+            let sx = (ix + kx as i32 - 1).clamp(0, max_x) as u32;
+            let i = ((row + sx) * 4) as usize;
+            row_acc[0] += f32::from(raw[i]) * wx_k;
+            row_acc[1] += f32::from(raw[i + 1]) * wx_k;
+            row_acc[2] += f32::from(raw[i + 2]) * wx_k;
+            row_acc[3] += f32::from(raw[i + 3]) * wx_k;
+        }
+        for c in 0..4 {
+            acc[c] += row_acc[c] * wy_k;
+        }
+    }
+    [
+        acc[0].round().clamp(0.0, 255.0) as u8,
+        acc[1].round().clamp(0.0, 255.0) as u8,
+        acc[2].round().clamp(0.0, 255.0) as u8,
+        acc[3].round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn sample_bilinear_hdr(raw: &[u8], w: u32, h: u32, x: f32, y: f32) -> [f32; 3] {
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let read = |xx: u32, yy: u32| {
+        let i = ((yy * w + xx) * 6) as usize;
+        [
+            f16_bits_to_f32(u16::from_le_bytes([raw[i], raw[i + 1]])),
+            f16_bits_to_f32(u16::from_le_bytes([raw[i + 2], raw[i + 3]])),
+            f16_bits_to_f32(u16::from_le_bytes([raw[i + 4], raw[i + 5]])),
+        ]
+    };
+    let p00 = read(x0, y0);
+    let p10 = read(x1, y0);
+    let p01 = read(x0, y1);
+    let p11 = read(x1, y1);
+    let mut out = [0.0_f32; 3];
+    for c in 0..3 {
+        let top = p00[c] * (1.0 - fx) + p10[c] * fx;
+        let bot = p01[c] * (1.0 - fx) + p11[c] * fx;
+        out[c] = top * (1.0 - fy) + bot * fy;
+    }
+    out
+}
+
+/// Bakes magnified circular pixels into an SDR RGBA image using Catmull-Rom bicubic sampling.
 pub(super) fn apply_loupe_rgba(
     image: &mut RgbaImage,
     source_pt: [f32; 2],
@@ -206,7 +349,7 @@ pub(super) fn apply_loupe_rgba(
             let cover = (r + 0.5 - dist).clamp(0.0, 1.0);
             let sample_x = (sx_c + dx / LOUPE_ZOOM - 0.5).clamp(0.0, (w - 1) as f32);
             let sample_y = (sy_c + dy / LOUPE_ZOOM - 0.5).clamp(0.0, (h - 1) as f32);
-            let sampled = sample_bilinear_rgba(src_raw, w, h, sample_x, sample_y);
+            let sampled = sample_bicubic_rgba(src_raw, w, h, sample_x, sample_y);
             let idx = ((py as u32 * w + px_i as u32) * 4) as usize;
             if cover >= 0.999 {
                 dst_raw[idx..idx + 4].copy_from_slice(&sampled);
@@ -223,31 +366,7 @@ pub(super) fn apply_loupe_rgba(
     }
 }
 
-fn sample_bilinear_rgba(raw: &[u8], w: u32, h: u32, x: f32, y: f32) -> [u8; 4] {
-    let x0 = x.floor() as u32;
-    let y0 = y.floor() as u32;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
-    let px = |xx: u32, yy: u32| {
-        let i = ((yy * w + xx) * 4) as usize;
-        [raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]
-    };
-    let p00 = px(x0, y0);
-    let p10 = px(x1, y0);
-    let p01 = px(x0, y1);
-    let p11 = px(x1, y1);
-    let mut out = [255u8; 4];
-    for c in 0..4 {
-        let top = f32::from(p00[c]) * (1.0 - fx) + f32::from(p10[c]) * fx;
-        let bot = f32::from(p01[c]) * (1.0 - fx) + f32::from(p11[c]) * fx;
-        out[c] = (top * (1.0 - fy) + bot * fy).round() as u8;
-    }
-    out
-}
-
-/// Bakes magnified circular pixels into a linear f16 HDR buffer.
+/// Bakes magnified circular pixels into a linear f16 HDR buffer using bilinear sampling.
 pub(super) fn apply_loupe_hdr(
     raw: &mut [u8],
     width: u32,
@@ -266,29 +385,39 @@ pub(super) fn apply_loupe_hdr(
     let sx_c = source_pt[0] * scale;
     let sy_c = source_pt[1] * scale;
     let r = (radius * scale).max(4.0);
-    let x0 = ((cx - r).floor() as i32).clamp(0, width as i32);
-    let y0 = ((cy - r).floor() as i32).clamp(0, height as i32);
-    let x1 = ((cx + r).ceil() as i32).clamp(0, width as i32);
-    let y1 = ((cy + r).ceil() as i32).clamp(0, height as i32);
+    let x0 = ((cx - r - 1.0).floor() as i32).clamp(0, width as i32);
+    let y0 = ((cy - r - 1.0).floor() as i32).clamp(0, height as i32);
+    let x1 = ((cx + r + 1.0).ceil() as i32).clamp(0, width as i32);
+    let y1 = ((cy + r + 1.0).ceil() as i32).clamp(0, height as i32);
 
     for py in y0..y1 {
         let dy = py as f32 + 0.5 - cy;
         for px_i in x0..x1 {
             let dx = px_i as f32 + 0.5 - cx;
-            if dx * dx + dy * dy > r * r {
+            let dist = dx.hypot(dy);
+            if dist > r + 0.5 {
                 continue;
             }
-            let sx = ((sx_c + dx / LOUPE_ZOOM).round() as i32).clamp(0, width as i32 - 1) as u32;
-            let sy = ((sy_c + dy / LOUPE_ZOOM).round() as i32).clamp(0, height as i32 - 1) as u32;
-            let src_i = ((sy * width + sx) * 6) as usize;
+            let cover = (r + 0.5 - dist).clamp(0.0, 1.0);
+            let sample_x = (sx_c + dx / LOUPE_ZOOM - 0.5).clamp(0.0, (width - 1) as f32);
+            let sample_y = (sy_c + dy / LOUPE_ZOOM - 0.5).clamp(0.0, (height - 1) as f32);
+            let sampled = sample_bilinear_hdr(&snapshot, width, height, sample_x, sample_y);
             let dst_i = ((py as u32 * width + px_i as u32) * 6) as usize;
-            for c in 0..3 {
-                let v = f16_bits_to_f32(u16::from_le_bytes([
-                    snapshot[src_i + c * 2],
-                    snapshot[src_i + c * 2 + 1],
-                ]));
-                let bits = f32_to_f16_bits(v);
-                raw[dst_i + c * 2..dst_i + c * 2 + 2].copy_from_slice(&bits.to_le_bytes());
+            if cover >= 0.999 {
+                for (c, &v) in sampled.iter().enumerate() {
+                    let bits = f32_to_f16_bits(v);
+                    raw[dst_i + c * 2..dst_i + c * 2 + 2].copy_from_slice(&bits.to_le_bytes());
+                }
+            } else {
+                let inv = 1.0 - cover;
+                for (c, &v) in sampled.iter().enumerate() {
+                    let cur = f16_bits_to_f32(u16::from_le_bytes([
+                        raw[dst_i + c * 2],
+                        raw[dst_i + c * 2 + 1],
+                    ]));
+                    let bits = f32_to_f16_bits(v * cover + cur * inv);
+                    raw[dst_i + c * 2..dst_i + c * 2 + 2].copy_from_slice(&bits.to_le_bytes());
+                }
             }
         }
     }
