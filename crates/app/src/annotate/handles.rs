@@ -214,10 +214,23 @@ impl Shape {
     /// and stop at `MIN_SPAN`, so a rectangle never collapses into a line.
     pub(super) fn drag_handle(&mut self, handle: Handle, x: f32, y: f32, constrain: bool) {
         match self {
-            Self::Rect { from, to, .. }
-            | Self::Mosaic { from, to, .. }
-            | Self::Spotlight { from, to, .. } => {
+            Self::Rect { from, to, .. } | Self::Mosaic { from, to, .. } => {
                 drag_box_handle(from, to, handle, x, y, constrain);
+            }
+            Self::Spotlight {
+                from,
+                to,
+                spotlight_style,
+                ..
+            } => {
+                drag_box_handle(
+                    from,
+                    to,
+                    handle,
+                    x,
+                    y,
+                    constrain || *spotlight_style == snapit_store::SpotlightStyle::Circle,
+                );
             }
             Self::Arrow {
                 from, to, bends, ..

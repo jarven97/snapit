@@ -166,6 +166,58 @@ fn spotlight_dims_exterior_and_preserves_highlighted_region() {
 }
 
 #[test]
+fn spotlight_supports_all_four_shapes_and_circle_constraint() {
+    for style in SpotlightStyle::ALL {
+        let mut img = solid(120, 100, [200, 200, 200, 255]);
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Spotlight);
+        layer.set_size(60.0);
+        layer.set_spotlight_style(style);
+        layer.pointer_down(20.0, 20.0);
+        layer.pointer_move(100.0, 70.0);
+        layer.pointer_up();
+
+        // Circle constrains drag bounds and handle drags to a square automatically.
+        if style == SpotlightStyle::Circle {
+            let (_, _, w, h) = layer.committed()[0].extents();
+            assert!((w - h).abs() < 0.5, "circle spotlight should be square: {w}x{h}");
+            // Dragging a corner handle unevenly should still keep the circle square.
+            let (_, corner) = layer
+                .selected_handles()
+                .into_iter()
+                .nth(2)
+                .expect("circle spotlight corner handle");
+            assert_eq!(layer.begin_edit(corner[0], corner[1]), EditStart::Handle);
+            layer.drag_edit(corner[0] + 24.0, corner[1] + 6.0, [120.0, 100.0]);
+            layer.end_edit();
+            let (_, _, rw, rh) = layer.committed()[0].extents();
+            assert!(
+                (rw - rh).abs() < 0.5,
+                "circle spotlight handle resize should stay square: {rw}x{rh}"
+            );
+        }
+
+        bake(&mut img, layer.committed(), 1.0);
+        let (x, y, w, h) = layer.committed()[0].extents();
+        let cx = (x + w * 0.5) as u32;
+        let cy = (y + h * 0.5) as u32;
+        // Center stays bright, outer margin is dimmed.
+        assert_eq!(img.get_pixel(cx, cy).0[0], 200, "{style:?} center should remain un-dimmed");
+        assert!(img.get_pixel(4, 4).0[0] < 100, "{style:?} exterior should be dimmed");
+
+        // Bounding-box corner (just inside top-left) is bright for Rect,
+        // but dimmed for Rounded / Ellipse / Circle.
+        let corner_val = img.get_pixel((x + 2.0) as u32, (y + 2.0) as u32).0[0];
+        match style {
+            SpotlightStyle::Rect => assert!(corner_val >= 195, "Rect corner={corner_val}"),
+            SpotlightStyle::Rounded | SpotlightStyle::Ellipse | SpotlightStyle::Circle => {
+                assert!(corner_val < 160, "{style:?} corner should be dimmed, got {corner_val}");
+            }
+        }
+    }
+}
+
+#[test]
 fn loupe_magnifies_source_region_onto_lens_with_leader() {
     let mut img = solid(160, 100, [20, 20, 20, 255]);
     // Paint a bright green patch at source (30, 50).

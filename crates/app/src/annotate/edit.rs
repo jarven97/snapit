@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use snapit_store::{
-    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
-    TextStyle,
+    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, SpotlightStyle, StepStyle,
+    TextFont, TextStyle,
 };
 
 use super::shape::{EditStart, Handle, Handles, Shape, clamp_shift, rebuild_shifted};
@@ -354,6 +354,46 @@ impl Layer {
 
     pub fn reset_step_counter(&mut self) {
         self.step_next_override = Some(1);
+    }
+
+    pub fn spotlight_style(&self) -> SpotlightStyle {
+        match self.selected.and_then(|ix| self.shapes.get(ix)) {
+            Some(Shape::Spotlight {
+                spotlight_style, ..
+            }) => *spotlight_style,
+            _ => self.defaults.spotlight_style,
+        }
+    }
+
+    pub fn set_spotlight_style(&mut self, spotlight_style: SpotlightStyle) {
+        if let Some(ix) = self.selected {
+            if let Some(Shape::Spotlight {
+                spotlight_style: current,
+                ..
+            }) = self.shapes.get(ix)
+            {
+                if *current == spotlight_style {
+                    return;
+                }
+                self.push_style_undo();
+                if let Some(Shape::Spotlight {
+                    spotlight_style: slot,
+                    ..
+                }) = self.selected_mut()
+                {
+                    *slot = spotlight_style;
+                }
+            }
+        } else {
+            self.defaults.spotlight_style = spotlight_style;
+            if let Some(Shape::Spotlight {
+                spotlight_style: slot,
+                ..
+            }) = self.draft.as_mut()
+            {
+                *slot = spotlight_style;
+            }
+        }
     }
 
     pub fn arrow_path(&self) -> ArrowPath {

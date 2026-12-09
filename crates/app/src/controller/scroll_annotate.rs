@@ -600,6 +600,18 @@ impl Controller {
         }
     }
 
+    pub fn set_scroll_annotation_spotlight_style(
+        &mut self,
+        spotlight_style: crate::annotate::SpotlightStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.scroll.as_mut() else {
+            return;
+        };
+        active.annotations.set_spotlight_style(spotlight_style);
+        cx.notify();
+    }
+
     pub fn set_scroll_annotation_arrow_path(
         &mut self,
         arrow_path: crate::annotate::ArrowPath,

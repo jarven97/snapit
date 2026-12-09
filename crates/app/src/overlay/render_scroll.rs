@@ -328,6 +328,23 @@ impl OverlayView {
                             });
                         })
                     }),
+                    current_spotlight_style: controller
+                        .read(cx)
+                        .scroll_annotations()
+                        .map_or(crate::annotate::SpotlightStyle::Rect, Layer::spotlight_style),
+                    on_select_spotlight_style: {
+                        let spotlight_overlay = overlay.clone();
+                        Box::new(move |style, _, _, cx| {
+                            spotlight_overlay.update(cx, |this, cx| {
+                                if let Some(controller) = this.scroll_controller() {
+                                    controller.update(cx, |controller, cx| {
+                                        controller.set_scroll_annotation_spotlight_style(style, cx)
+                                    });
+                                    this.schedule_style_persist(cx);
+                                }
+                            });
+                        })
+                    },
                     current_path: controller
                         .read(cx)
                         .scroll_annotations()

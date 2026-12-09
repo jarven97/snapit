@@ -2,7 +2,7 @@
 
 use snapit_store::{
     AnnotationStyle, AnnotationTool, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle,
-    RectStyle, StepStyle, TextFont, TextStyle,
+    RectStyle, SpotlightStyle, StepStyle, TextFont, TextStyle,
 };
 
 use super::arrow::*;
@@ -161,6 +161,7 @@ pub enum Shape {
     Spotlight {
         from: [f32; 2],
         to: [f32; 2],
+        spotlight_style: SpotlightStyle,
         style: Style,
     },
     Loupe {

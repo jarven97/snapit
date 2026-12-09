@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 
 use crate::annotate::{
-    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
-    TextStyle, Tool,
+    self, ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, SpotlightStyle,
+    StepStyle, TextFont, TextStyle, Tool,
 };
 
 use super::toolbar_divider;
@@ -35,6 +35,8 @@ pub type TextStyleHandler = Box<dyn Fn(TextStyle, &ClickEvent, &mut Window, &mut
 pub type TextFontHandler = Box<dyn Fn(TextFont, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type StepStyleHandler = Box<dyn Fn(StepStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ResetStepHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type SpotlightStyleHandler =
+    Box<dyn Fn(SpotlightStyle, &ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ArrowPathHandler = Box<dyn Fn(ArrowPath, &ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub struct ArrowStyleControls {
@@ -55,6 +57,8 @@ pub struct ArrowStyleControls {
     pub current_step_style: StepStyle,
     pub on_select_step_style: StepStyleHandler,
     pub on_reset_step: Option<ResetStepHandler>,
+    pub current_spotlight_style: SpotlightStyle,
+    pub on_select_spotlight_style: SpotlightStyleHandler,
     pub current_path: ArrowPath,
     pub on_select_path: ArrowPathHandler,
 }
@@ -221,6 +225,16 @@ pub(super) fn step_style_label(style: StepStyle) -> String {
     t!(key).to_string()
 }
 
+pub(super) fn spotlight_style_label(style: SpotlightStyle) -> String {
+    let key = match style {
+        SpotlightStyle::Rect => "overlay.spotlight.style.rect",
+        SpotlightStyle::Rounded => "overlay.spotlight.style.rounded",
+        SpotlightStyle::Ellipse => "overlay.spotlight.style.ellipse",
+        SpotlightStyle::Circle => "overlay.spotlight.style.circle",
+    };
+    t!(key).to_string()
+}
+
 pub(super) fn arrow_path_toggle_label(path: ArrowPath) -> String {
     let key = match path {
         ArrowPath::Curve => "overlay.arrow.path.toggle_curve",
@@ -343,6 +357,7 @@ pub fn render_annotation_style_bar(
     let show_mosaic_style = active_tool == Tool::Mosaic;
     let show_text_style = active_tool == Tool::Text;
     let show_step_style = active_tool == Tool::Step;
+    let show_spotlight_style = active_tool == Tool::Spotlight;
     let show_path_toggle = matches!(active_tool, Tool::Arrow | Tool::Line);
     let arrow_controls = matches!(
         active_tool,
@@ -353,6 +368,7 @@ pub fn render_annotation_style_bar(
             | Tool::Mosaic
             | Tool::Text
             | Tool::Step
+            | Tool::Spotlight
     )
     .then_some(arrow_controls)
     .flatten();
@@ -482,6 +498,19 @@ pub fn render_annotation_style_bar(
                     .accessibility_label(label)
                     .on_click(move |event, window, cx| on_reset(event, window, cx))
             });
+            let spotlight_popover = style_grid_popover(
+                id_prefix,
+                "spotlight",
+                &SpotlightStyle::ALL,
+                2,
+                24.0,
+                controls.current_spotlight_style,
+                icon_color,
+                SpotlightStyle::as_str,
+                spotlight_style_label,
+                |w, _, b, s, c| annotate::paint_spotlight_style_preview(w, b, s, c),
+                controls.on_select_spotlight_style,
+            );
 
             let current_path = controls.current_path;
             let next_path = current_path.toggle();
@@ -519,6 +548,7 @@ pub fn render_annotation_style_bar(
                     this.child(step_popover)
                         .when_some(reset_step_btn, |this, btn| this.child(btn))
                 })
+                .when(show_spotlight_style, |this| this.child(spotlight_popover))
                 .when(show_path_toggle, |this| this.child(path_button))
         })
         .when_some(on_delete, |this, on_delete| {
