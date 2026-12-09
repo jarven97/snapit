@@ -414,10 +414,18 @@ impl Render for OverlayView {
                                         ),
                                         None => (None, &mut fallback),
                                     };
-                                    annotate::paint_layer(
+                                    let clip = [
+                                        0.0,
+                                        0.0,
+                                        bounds.size.width.as_f32(),
+                                        bounds.size.height.as_f32(),
+                                    ];
+                                    annotate::paint_layer_zoomed_clipped(
                                         &layer,
                                         bounds.origin,
                                         scale,
+                                        1.0,
+                                        clip,
                                         source,
                                         mosaics,
                                         window,

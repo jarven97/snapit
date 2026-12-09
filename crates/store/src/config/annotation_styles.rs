@@ -494,3 +494,45 @@ pub(super) fn deserialize_step_style<'de, D: serde::Deserializer<'de>>(
     Ok(StepStyle::parse(&value).unwrap_or_default())
 }
 
+/// Visual cutout shape for spotlight / focus highlight annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpotlightStyle {
+    /// Sharp-cornered rectangle cutout.
+    #[default]
+    Rect,
+    /// Rounded rectangle cutout.
+    Rounded,
+    /// Ellipse cutout fitted to the bounding box.
+    Ellipse,
+    /// Perfect circle cutout fitted to the bounding box.
+    Circle,
+}
+
+impl SpotlightStyle {
+    pub const ALL: [Self; 4] = [Self::Rect, Self::Rounded, Self::Ellipse, Self::Circle];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rect => "rect",
+            Self::Rounded => "rounded",
+            Self::Ellipse => "ellipse",
+            Self::Circle => "circle",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        Self::ALL
+            .into_iter()
+            .find(|style| style.as_str() == normalized)
+    }
+}
+
+pub(super) fn deserialize_spotlight_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SpotlightStyle, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(SpotlightStyle::parse(&value).unwrap_or_default())
+}
+

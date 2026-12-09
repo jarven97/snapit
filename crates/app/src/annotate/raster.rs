@@ -15,7 +15,9 @@ use super::mosaic_blur::{apply_mosaic_hdr, apply_mosaic_rgba};
 use super::rect::stroke_rect_styled;
 use super::shape::pen_stroke_width;
 use super::raster_text::draw_text_styled;
-use super::spotlight::{apply_spotlights_hdr, apply_spotlights_rgba, stroke_spotlight_border};
+use super::spotlight::{
+    SpotlightItem, apply_spotlights_hdr, apply_spotlights_rgba, stroke_spotlight_border,
+};
 use super::step::draw_step_styled;
 use super::{Shape, Style};
 
@@ -30,10 +32,20 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
     if width == 0 || height == 0 {
         return;
     }
-    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = shapes
+    let spotlights: Vec<SpotlightItem> = shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            Shape::Spotlight {
+                from,
+                to,
+                spotlight_style,
+                style,
+            } => Some(SpotlightItem {
+                from: *from,
+                to: *to,
+                style: *spotlight_style,
+                opacity_pct: style.size,
+            }),
             _ => None,
         })
         .collect();
@@ -204,10 +216,20 @@ pub fn bake_hdr(
         None => None,
     };
     let mut raw = image.into_bytes();
-    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = shapes
+    let spotlights: Vec<SpotlightItem> = shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            Shape::Spotlight {
+                from,
+                to,
+                spotlight_style,
+                style,
+            } => Some(SpotlightItem {
+                from: *from,
+                to: *to,
+                style: *spotlight_style,
+                opacity_pct: style.size,
+            }),
             _ => None,
         })
         .collect();
@@ -443,7 +465,12 @@ fn draw_vector_shape(layer: &mut Pixmap, shape: &Shape, bounds: PixelRect, scale
             style.size,
             style.color,
         ),
-        Shape::Spotlight { from, to, .. } => stroke_spotlight_border(layer, *from, *to, scale),
+        Shape::Spotlight {
+            from,
+            to,
+            spotlight_style,
+            ..
+        } => stroke_spotlight_border(layer, *from, *to, *spotlight_style, scale),
         Shape::Loupe {
             source,
             lens,

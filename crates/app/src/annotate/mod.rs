@@ -7,8 +7,8 @@
 use std::{ops::Range, sync::Arc};
 
 pub use snapit_store::{
-    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, StepStyle, TextFont,
-    TextStyle,
+    ArrowPath, ArrowStyle, LineStyle, MosaicStyle, PenStyle, RectStyle, SpotlightStyle, StepStyle,
+    TextFont, TextStyle,
 };
 use snapit_store::AnnotationConfig;
 
@@ -40,9 +40,10 @@ pub use paint::draft_text_bounds_for_range;
 pub(crate) use line::paint_line_style_preview;
 pub(crate) use mosaic_blur::paint_mosaic_style_preview;
 pub(crate) use rect::paint_rect_style_preview;
+pub(crate) use spotlight::paint_spotlight_style_preview;
 pub(crate) use step::paint_step_style_preview;
 pub(crate) use text::{paint_text_font_preview, paint_text_style_preview};
-pub(crate) use paint::{paint_layer, paint_layer_zoomed_clipped, paint_pen_style_preview};
+pub(crate) use paint::{paint_layer_zoomed_clipped, paint_pen_style_preview};
 pub(crate) use paint_arrow::{paint_arrow_path_preview, paint_arrow_style_preview};
 pub use raster::{bake, bake_hdr};
 use ime::utf16_range_to_byte;
@@ -434,6 +435,7 @@ impl Layer {
                 self.draft = Some(Shape::Spotlight {
                     from: p,
                     to: p,
+                    spotlight_style: self.defaults.spotlight_style,
                     style,
                 });
             }
@@ -459,8 +461,20 @@ impl Layer {
             self.arrow_dragged = true;
         }
         match self.draft.as_mut() {
-            Some(Shape::Rect { from, to, .. } | Shape::Spotlight { from, to, .. }) => {
+            Some(Shape::Rect { from, to, .. }) => {
                 *to = if constrain {
+                    constrain_square(*from, [x, y])
+                } else {
+                    [x, y]
+                };
+            }
+            Some(Shape::Spotlight {
+                from,
+                to,
+                spotlight_style,
+                ..
+            }) => {
+                *to = if constrain || *spotlight_style == SpotlightStyle::Circle {
                     constrain_square(*from, [x, y])
                 } else {
                     [x, y]

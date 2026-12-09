@@ -210,6 +210,20 @@ fn line_style_round_trips_and_falls_back_on_unknown() {
     }
     let unknown_step = Config::from_toml("[annotations]\nstep_style = \"roman\"\n").unwrap();
     assert_eq!(unknown_step.annotations.step_style, StepStyle::Number);
+
+    for style in SpotlightStyle::ALL {
+        let mut config = Config::default();
+        config.annotations.spotlight_style = style;
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.annotations.spotlight_style, style);
+    }
+    let unknown_spotlight =
+        Config::from_toml("[annotations]\nspotlight_style = \"diamond\"\n").unwrap();
+    assert_eq!(
+        unknown_spotlight.annotations.spotlight_style,
+        SpotlightStyle::Rect
+    );
 }
 
 #[test]

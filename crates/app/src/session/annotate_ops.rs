@@ -126,6 +126,15 @@ impl CaptureSession {
         cx.notify();
     }
 
+    pub fn set_annotation_spotlight_style(
+        &mut self,
+        spotlight_style: annotate::SpotlightStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.annotations.set_spotlight_style(spotlight_style);
+        cx.notify();
+    }
+
     pub fn set_annotation_arrow_path(
         &mut self,
         arrow_path: annotate::ArrowPath,

@@ -12,7 +12,7 @@ use super::loupe::paint_gpui_loupe;
 use super::paint_arrow::paint_gpui_arrow;
 use super::rect::paint_gpui_rect_styled;
 use super::shape::pen_stroke_width;
-use super::spotlight::paint_gpui_spotlights;
+use super::spotlight::{SpotlightItem, paint_gpui_spotlights};
 use super::step::paint_gpui_step_styled;
 use super::text::paint_gpui_text_styled;
 #[cfg(test)]
@@ -21,6 +21,7 @@ use super::mosaic::*;
 use super::mosaic_blur::mosaic_styled_blocks;
 use super::{HANDLE_SIZE, Layer, Shape, utf16_range_to_byte};
 
+#[allow(dead_code)]
 pub(crate) fn paint_layer(
     layer: &Layer,
     origin: Point<Pixels>,
@@ -33,7 +34,7 @@ pub(crate) fn paint_layer(
     paint_layer_zoomed(layer, origin, scale, 1.0, source, mosaics, window, cx);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn paint_layer_zoomed(
     layer: &Layer,
     origin: Point<Pixels>,
@@ -92,15 +93,25 @@ pub(crate) fn paint_layer_zoomed_clipped(
     } else {
         usize::MAX
     };
-    let spotlights: Vec<([f32; 2], [f32; 2], f32)> = layer
+    let spotlights: Vec<SpotlightItem> = layer
         .visible()
         .filter_map(|shape| match shape {
-            Shape::Spotlight { from, to, style } => Some((*from, *to, style.size)),
+            Shape::Spotlight {
+                from,
+                to,
+                spotlight_style,
+                style,
+            } => Some(SpotlightItem {
+                from: *from,
+                to: *to,
+                style: *spotlight_style,
+                opacity_pct: style.size,
+            }),
             _ => None,
         })
         .collect();
     if !spotlights.is_empty() {
-        paint_gpui_spotlights(window, origin, zoom, clip, &spotlights);
+        paint_gpui_spotlights(window, origin, zoom, clip, &spotlights, mosaics);
     }
     for (ix, shape) in layer.visible().enumerate() {
         if !shape.intersects(clip) {

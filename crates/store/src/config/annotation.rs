@@ -179,6 +179,8 @@ pub struct AnnotationConfig {
     pub step_style: StepStyle,
     #[serde(default = "default_spotlight")]
     pub spotlight: AnnotationStyle,
+    #[serde(default, deserialize_with = "deserialize_spotlight_style")]
+    pub spotlight_style: SpotlightStyle,
     #[serde(default = "default_loupe")]
     pub loupe: AnnotationStyle,
     /// Display order of annotation tools across screenshot, scroll-capture, and editor toolbars.
@@ -309,6 +311,7 @@ impl AnnotationConfig {
         self.step = defaults.step;
         self.step_style = defaults.step_style;
         self.spotlight = defaults.spotlight;
+        self.spotlight_style = defaults.spotlight_style;
         self.loupe = defaults.loupe;
     }
 }
@@ -334,6 +337,7 @@ impl Default for AnnotationConfig {
             step: style(AnnotationTool::Step),
             step_style: StepStyle::default(),
             spotlight: style(AnnotationTool::Spotlight),
+            spotlight_style: SpotlightStyle::default(),
             loupe: style(AnnotationTool::Loupe),
             toolbar_order: default_toolbar_order(),
             toolbar_hidden: Vec::new(),

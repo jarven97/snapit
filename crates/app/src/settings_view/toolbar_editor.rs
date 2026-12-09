@@ -551,6 +551,8 @@ impl SettingsView {
                                                     current_step_style: annotations.step_style,
                                                     on_select_step_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.step_style = s)),
                                                     on_reset_step: None,
+                                                    current_spotlight_style: annotations.spotlight_style,
+                                                    on_select_spotlight_style: Box::new(|s, _, _, cx| AppSettings::update(cx, |c| c.annotations.spotlight_style = s)),
                                                     current_path: annotations.arrow_path,
                                                     on_select_path: Box::new(|p, _, _, cx| AppSettings::update(cx, |c| c.annotations.arrow_path = p)),
                                                 }),

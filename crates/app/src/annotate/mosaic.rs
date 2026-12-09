@@ -255,6 +255,7 @@ pub(crate) struct MosaicCache {
     pub(super) entries: Vec<(MosaicKey, Arc<[MosaicBlock]>)>,
     max_bytes: usize,
     max_blocks: usize,
+    spotlight_mask: Option<(u64, Arc<RenderImage>)>,
     loupes: Vec<(u64, Arc<RenderImage>)>,
 }
 
@@ -278,6 +279,7 @@ impl MosaicCache {
             entries: Vec::new(),
             max_bytes,
             max_blocks,
+            spotlight_mask: None,
             loupes: Vec::new(),
         }
     }
@@ -334,6 +336,25 @@ impl MosaicCache {
         blocks
     }
 
+    pub(super) fn spotlight_mask(
+        &mut self,
+        key: u64,
+        window: &mut Window,
+        build: impl FnOnce() -> Arc<RenderImage>,
+    ) -> Arc<RenderImage> {
+        if let Some((hit, img)) = &self.spotlight_mask
+            && *hit == key
+        {
+            return Arc::clone(img);
+        }
+        if let Some((_, old)) = self.spotlight_mask.take() {
+            let _ = window.drop_image(old);
+        }
+        let img = build();
+        self.spotlight_mask = Some((key, Arc::clone(&img)));
+        img
+    }
+
     pub(super) fn loupe_image(
         &mut self,
         key: u64,
@@ -359,6 +380,7 @@ impl MosaicCache {
     /// colours can go too: a large mosaic holds a few megabytes of them.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.spotlight_mask = None;
         self.loupes.clear();
     }
 }
