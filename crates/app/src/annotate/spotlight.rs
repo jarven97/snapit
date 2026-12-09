@@ -104,12 +104,8 @@ fn ellipse_pts(cx: f32, cy: f32, rx: f32, ry: f32, segments: usize) -> Vec<[f32;
 }
 
 fn spotlight_mask_hash(
-    ux0: f32,
-    uy0: f32,
-    ux1: f32,
-    uy1: f32,
-    mask_w: u32,
-    mask_h: u32,
+    union_bounds: [f32; 4],
+    mask_size: (u32, u32),
     alpha_u8: u8,
     items: &[(f32, f32, f32, f32, SpotlightStyle)],
 ) -> u64 {
@@ -119,12 +115,11 @@ fn spotlight_mask_hash(
         h = h.wrapping_mul(0x0100_0000_01B3);
     };
     let q = |f: f32| (f64::from(f) * 100.0).round() as i64 as u64;
-    mix(q(ux0));
-    mix(q(uy0));
-    mix(q(ux1));
-    mix(q(uy1));
-    mix(u64::from(mask_w));
-    mix(u64::from(mask_h));
+    for b in union_bounds {
+        mix(q(b));
+    }
+    mix(u64::from(mask_size.0));
+    mix(u64::from(mask_size.1));
     mix(u64::from(alpha_u8));
     for &(x, y, w, hh, style) in items {
         mix(q(x));
@@ -274,7 +269,7 @@ pub(super) fn paint_gpui_spotlights(
             let mask_w = (uw * mask_scale).ceil().max(1.0) as u32;
             let mask_h = (uh * mask_scale).ceil().max(1.0) as u32;
             let alpha_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-            let key = spotlight_mask_hash(ux0, uy0, ux1, uy1, mask_w, mask_h, alpha_u8, &items);
+            let key = spotlight_mask_hash([ux0, uy0, ux1, uy1], (mask_w, mask_h), alpha_u8, &items);
 
             let mask_img: Arc<RenderImage> = cache.spotlight_mask(key, window, || {
                 let mut buf = vec![0u8; (mask_w as usize) * (mask_h as usize) * 4];

@@ -299,35 +299,6 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
     let _ = window;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{click_through_ex_style, interactive_ex_style, needs_layered_alpha};
-
-    const LAYERED: isize = 0x0008_0000;
-    const TRANSPARENT: isize = 0x0000_0020;
-    const NO_ACTIVATE: isize = 0x0800_0000;
-    const NO_REDIRECTION_BITMAP: isize = 0x0020_0000;
-    const TOPMOST: isize = 0x0000_0008;
-
-    #[test]
-    fn windows_click_through_sets_layered_with_transparent_and_restores_cleanly() {
-        let base = TOPMOST | NO_REDIRECTION_BITMAP;
-        let through = click_through_ex_style(base, LAYERED, TRANSPARENT, NO_ACTIVATE);
-        assert_ne!(through & LAYERED, 0, "WS_EX_LAYERED is required for click-through");
-        assert_ne!(through & TRANSPARENT, 0);
-        assert_ne!(through & NO_ACTIVATE, 0);
-        assert_ne!(through & TOPMOST, 0, "unrelated exstyle bits must remain intact");
-        assert!(
-            !needs_layered_alpha(base, NO_REDIRECTION_BITMAP),
-            "DirectComposition windows with WS_EX_NOREDIRECTIONBITMAP skip SetLayeredWindowAttributes"
-        );
-        assert!(needs_layered_alpha(TOPMOST, NO_REDIRECTION_BITMAP));
-
-        let restored = interactive_ex_style(through, LAYERED, TRANSPARENT, NO_ACTIVATE);
-        assert_eq!(restored, base);
-    }
-}
-
 /// Prepare a window that covers the recorded display: keep it out of the
 /// capture and let pointer events reach the app being recorded.
 pub(crate) fn make_recording_window(window: &mut Window) {
@@ -479,5 +450,34 @@ impl Render for RecordingBar {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{click_through_ex_style, interactive_ex_style, needs_layered_alpha};
+
+    const LAYERED: isize = 0x0008_0000;
+    const TRANSPARENT: isize = 0x0000_0020;
+    const NO_ACTIVATE: isize = 0x0800_0000;
+    const NO_REDIRECTION_BITMAP: isize = 0x0020_0000;
+    const TOPMOST: isize = 0x0000_0008;
+
+    #[test]
+    fn windows_click_through_sets_layered_with_transparent_and_restores_cleanly() {
+        let base = TOPMOST | NO_REDIRECTION_BITMAP;
+        let through = click_through_ex_style(base, LAYERED, TRANSPARENT, NO_ACTIVATE);
+        assert_ne!(through & LAYERED, 0, "WS_EX_LAYERED is required for click-through");
+        assert_ne!(through & TRANSPARENT, 0);
+        assert_ne!(through & NO_ACTIVATE, 0);
+        assert_ne!(through & TOPMOST, 0, "unrelated exstyle bits must remain intact");
+        assert!(
+            !needs_layered_alpha(base, NO_REDIRECTION_BITMAP),
+            "DirectComposition windows with WS_EX_NOREDIRECTIONBITMAP skip SetLayeredWindowAttributes"
+        );
+        assert!(needs_layered_alpha(TOPMOST, NO_REDIRECTION_BITMAP));
+
+        let restored = interactive_ex_style(through, LAYERED, TRANSPARENT, NO_ACTIVATE);
+        assert_eq!(restored, base);
     }
 }
