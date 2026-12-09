@@ -21,9 +21,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
     MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Video,
-    MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown, MFStartup, MFVideoFormat_H264,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
+    MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE,
+    MFShutdown, MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264,
     MFVideoFormat_HEVC, MFVideoFormat_P010, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
     MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
     MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncH265VProfile_Main_420_10,
@@ -174,9 +175,11 @@ impl Mp4Sink {
         let fps = options.fps.max(1);
         let bitrate = bitrate(width, height, options);
 
-        let writer =
-            unsafe { MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None) }
-                .with_context(|| format!("failed to open {}", path.display()))?;
+        let attributes = create_mp4_writer_attributes(false)?;
+        let writer = unsafe {
+            MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, Some(&attributes))
+        }
+        .with_context(|| format!("failed to open {}", path.display()))?;
 
         // Output: what the container stores.
         let output = unsafe { MFCreateMediaType() }?;
@@ -397,11 +400,7 @@ impl HdrMp4Sink {
         // profile, so the writer has to be told to consider hardware MFTs. It
         // inserts the staging that lets this sink keep handing it ordinary
         // memory buffers.
-        let mut attributes: Option<IMFAttributes> = None;
-        unsafe { MFCreateAttributes(&mut attributes, 1) }.context("failed to create attributes")?;
-        let attributes = attributes.context("failed to create attributes")?;
-        unsafe { attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
-            .context("failed to enable hardware encoders")?;
+        let attributes = create_mp4_writer_attributes(true)?;
         let writer = unsafe {
             MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, Some(&attributes))
         }
@@ -632,6 +631,25 @@ impl FrameSink for HdrMp4Sink {
     }
 }
 
+/// Build sink writer attributes with an explicit MPEG-4 container type.
+/// Active recordings write to a `.mp4.part` path before renaming on completion;
+/// without `MF_TRANSCODE_CONTAINERTYPE`, Media Foundation infers from `.part`
+/// and fails with `MF_E_NOT_FOUND` (`0xC00D36D5`).
+fn create_mp4_writer_attributes(enable_hardware: bool) -> Result<IMFAttributes> {
+    let mut attributes: Option<IMFAttributes> = None;
+    let initial_size = if enable_hardware { 2 } else { 1 };
+    unsafe { MFCreateAttributes(&mut attributes, initial_size) }
+        .context("failed to create attributes")?;
+    let attributes = attributes.context("failed to create attributes")?;
+    unsafe { attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4) }
+        .context("failed to set MP4 container type")?;
+    if enable_hardware {
+        unsafe { attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
+            .context("failed to enable hardware encoders")?;
+    }
+    Ok(attributes)
+}
+
 /// Media Foundation packs two 32-bit attributes (size, ratio) into one
 /// `UINT64`: high half first.
 fn pack(high: u32, low: u32) -> u64 {
@@ -654,6 +672,31 @@ fn closing_sample(at: Duration, end: Duration, frame_ticks: i64) -> Option<(Dura
 mod hdr_sink_tests {
     use super::*;
     use crate::{RecordFormat, video::hdr::synth_solid};
+
+    #[test]
+    fn mp4_writer_attributes_set_explicit_mpeg4_container_and_hardware_flag() {
+        let _com = ComSession::new().expect("COM init");
+        let _mf = MfSession::new().expect("MF init");
+
+        let sdr_attrs = create_mp4_writer_attributes(false).expect("SDR attributes");
+        let container = unsafe { sdr_attrs.GetGUID(&MF_TRANSCODE_CONTAINERTYPE) }
+            .expect("explicit MPEG-4 container GUID for .mp4.part paths");
+        assert_eq!(container, MFTranscodeContainerType_MPEG4);
+        assert!(
+            unsafe { sdr_attrs.GetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS) }.is_err(),
+            "SDR sink should not force hardware transforms"
+        );
+
+        let hdr_attrs = create_mp4_writer_attributes(true).expect("HDR attributes");
+        let hdr_container = unsafe { hdr_attrs.GetGUID(&MF_TRANSCODE_CONTAINERTYPE) }
+            .expect("explicit MPEG-4 container GUID for HDR .mp4.part paths");
+        assert_eq!(hdr_container, MFTranscodeContainerType_MPEG4);
+        assert_eq!(
+            unsafe { hdr_attrs.GetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS) }
+                .expect("HDR hardware transform flag"),
+            1
+        );
+    }
 
     #[test]
     fn closing_samples_end_at_the_requested_timestamp() {
