@@ -307,7 +307,9 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 lens,
                 style,
             } => {
-                paint_gpui_loupe(window, origin, *src_pt, *lens, style.size, zoom, source, *style);
+                paint_gpui_loupe(
+                    window, origin, *src_pt, *lens, style.size, zoom, source, *style, mosaics,
+                );
             }
         }
     }
