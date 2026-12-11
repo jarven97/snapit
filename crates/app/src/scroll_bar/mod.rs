@@ -258,6 +258,7 @@ pub(crate) fn render_scroll_bar_card(
     controller: Entity<Controller>,
     snap: &ScrollSnapshot,
     annotation_config: &snapit_store::AnnotationConfig,
+    toolbar_config: &snapit_store::ToolbarConfig,
     active_tool: Option<Tool>,
     preview_visible: bool,
     can_act: bool,
@@ -316,57 +317,68 @@ pub(crate) fn render_scroll_bar_card(
             },
         )
         .content(capture_toolbar::toolbar_divider(theme))
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-auto-up")),
-                LucideIcon::ArrowUp,
-                auto_up_hint,
-                snap.auto_scrolling && snap.auto_direction == ScrollDirection::Up,
-                !can_export,
-            )
-            .on_click(move |_, _, cx| {
-                auto_up_ctrl.update(cx, |controller, cx| {
-                    controller.set_scroll_auto_direction(ScrollDirection::Up, cx)
-                });
-            }),
-        )
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-auto-down")),
-                LucideIcon::ArrowDown,
-                auto_down_hint,
-                snap.auto_scrolling && snap.auto_direction == ScrollDirection::Down,
-                !can_export,
-            )
-            .on_click(move |_, _, cx| {
-                auto_down_ctrl.update(cx, |controller, cx| {
-                    controller.set_scroll_auto_direction(ScrollDirection::Down, cx)
-                });
-            }),
-        )
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-preview-toggle")),
-                LucideIcon::PanelRight,
-                preview_hint,
-                preview_visible,
-                !can_act,
-            )
-            .on_click(move |_, _, cx| {
-                preview_ctrl.update(cx, |controller, cx| controller.toggle_scroll_preview(cx));
-            }),
-        )
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-reset")),
-                LucideIcon::RotateCcw,
-                reset_hint,
-                false,
-                !can_export,
-            )
-            .on_click(move |_, _, cx| {
-                reset_ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
-            }),
+        .children(
+            toolbar_config
+                .visible_scroll_control_items()
+                .into_iter()
+                .map(|item| match item {
+                    snapit_store::ToolbarItem::ScrollAutoUp => {
+                        let ctrl = auto_up_ctrl.clone();
+                        capture_toolbar::toolbar_button(
+                            SharedString::from(format!("{id_prefix}-auto-up")),
+                            LucideIcon::ArrowUp,
+                            auto_up_hint.clone(),
+                            snap.auto_scrolling && snap.auto_direction == ScrollDirection::Up,
+                            !can_export,
+                        )
+                        .on_click(move |_, _, cx| {
+                            ctrl.update(cx, |controller, cx| {
+                                controller.set_scroll_auto_direction(ScrollDirection::Up, cx)
+                            });
+                        })
+                    }
+                    snapit_store::ToolbarItem::ScrollAutoDown => {
+                        let ctrl = auto_down_ctrl.clone();
+                        capture_toolbar::toolbar_button(
+                            SharedString::from(format!("{id_prefix}-auto-down")),
+                            LucideIcon::ArrowDown,
+                            auto_down_hint.clone(),
+                            snap.auto_scrolling && snap.auto_direction == ScrollDirection::Down,
+                            !can_export,
+                        )
+                        .on_click(move |_, _, cx| {
+                            ctrl.update(cx, |controller, cx| {
+                                controller.set_scroll_auto_direction(ScrollDirection::Down, cx)
+                            });
+                        })
+                    }
+                    snapit_store::ToolbarItem::ScrollPreviewToggle => {
+                        let ctrl = preview_ctrl.clone();
+                        capture_toolbar::toolbar_button(
+                            SharedString::from(format!("{id_prefix}-preview-toggle")),
+                            LucideIcon::PanelRight,
+                            preview_hint.clone(),
+                            preview_visible,
+                            !can_act,
+                        )
+                        .on_click(move |_, _, cx| {
+                            ctrl.update(cx, |controller, cx| controller.toggle_scroll_preview(cx));
+                        })
+                    }
+                    _ => {
+                        let ctrl = reset_ctrl.clone();
+                        capture_toolbar::toolbar_button(
+                            SharedString::from(format!("{id_prefix}-reset")),
+                            LucideIcon::RotateCcw,
+                            reset_hint.clone(),
+                            false,
+                            !can_export,
+                        )
+                        .on_click(move |_, _, cx| {
+                            ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
+                        })
+                    }
+                }),
         )
         .child(
             capture_toolbar::toolbar_button(
@@ -575,6 +587,7 @@ impl Render for ScrollBar {
                     self.controller.clone(),
                     &snap,
                     &crate::settings::AppSettings::get(cx).annotations,
+                    &crate::settings::AppSettings::get(cx).capture.toolbar,
                     None,
                     preview_visible,
                     can_act,

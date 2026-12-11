@@ -179,6 +179,10 @@ pub fn toolbar_item_icon(item: ToolbarItem) -> Icon {
         ToolbarItem::Undo => LucideIcon::Undo2.into(),
         ToolbarItem::Clear => LucideIcon::Eraser.into(),
         ToolbarItem::Scroll => LucideIcon::ScrollText.into(),
+        ToolbarItem::ScrollAutoUp => LucideIcon::ArrowUp.into(),
+        ToolbarItem::ScrollAutoDown => LucideIcon::ArrowDown.into(),
+        ToolbarItem::ScrollPreviewToggle => LucideIcon::PanelRight.into(),
+        ToolbarItem::ScrollReset => LucideIcon::RotateCcw.into(),
         ToolbarItem::RecordAnimation => LucideIcon::Film.into(),
         ToolbarItem::RecordVideo => LucideIcon::Video.into(),
         ToolbarItem::Edit => LucideIcon::Crop.into(),
@@ -204,6 +208,12 @@ pub fn toolbar_item_label(item: ToolbarItem, anim_format_label: Option<&str>) ->
         ToolbarItem::Undo => t!("overlay.undo").to_string(),
         ToolbarItem::Clear => t!("overlay.clear").to_string(),
         ToolbarItem::Scroll => t!("overlay.scroll").to_string(),
+        ToolbarItem::ScrollAutoUp => t!("settings.toolbar.item.scroll_auto_up").to_string(),
+        ToolbarItem::ScrollAutoDown => t!("settings.toolbar.item.scroll_auto_down").to_string(),
+        ToolbarItem::ScrollPreviewToggle => {
+            t!("settings.toolbar.item.scroll_preview_toggle").to_string()
+        }
+        ToolbarItem::ScrollReset => t!("settings.toolbar.item.scroll_reset").to_string(),
         ToolbarItem::RecordAnimation => match anim_format_label {
             Some(format) => t!("overlay.record.animation_hint", format = format).to_string(),
             None => t!("settings.toolbar.item.record_animation").to_string(),
