@@ -114,9 +114,12 @@ impl OverlayView {
         let arrow_style = layer.arrow_style();
         let active = layer.active_tool();
         let picked = layer.selected().is_some();
-        let bar_size = size(
-            px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-            px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
+        let bar_size = self.toolbar_bounds.get().map_or(
+            size(
+                px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
+                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
+            ),
+            |bounds| bounds.size,
         );
         let fallback_origin = controller
             .read(cx)
@@ -366,6 +369,7 @@ impl OverlayView {
                 on_delete,
                 &theme,
             ));
+        let toolbar_bounds = self.toolbar_bounds.clone();
         let bar_card = crate::scroll_bar::render_scroll_bar_card(
             controller.clone(),
             &snap,
@@ -401,6 +405,16 @@ impl OverlayView {
             },
             None,
             &theme,
+        )
+        .relative()
+        .child(
+            canvas(
+                move |bounds, _, _| toolbar_bounds.set(Some(bounds)),
+                |_, _, _, _| (),
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
         )
         .shadow_md()
         .occlude()

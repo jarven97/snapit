@@ -2,6 +2,9 @@
 //! scrolling screenshot is in progress.
 
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     ActiveTheme as _, Theme,
@@ -12,8 +15,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, Subscription, Window, actions,
-    div, point, prelude::FluentBuilder as _, px, size,
+    Size, Styled as _, Subscription, Window, actions,
+    canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
 use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
 
@@ -227,9 +230,16 @@ impl ScrollBarDisplayState {
 pub struct ScrollBar {
     controller: Entity<Controller>,
     focus_handle: FocusHandle,
-    warning_expanded: bool,
+    last_resized: Rc<Cell<Option<Size<Pixels>>>>,
     display_state: Option<ScrollBarDisplayState>,
     _subscription: Subscription,
+}
+
+fn should_resize_scroll_bar(current: Size<Pixels>, measured: Size<Pixels>) -> bool {
+    measured.width > px(0.)
+        && measured.height > px(0.)
+        && ((measured.width - current.width).abs() > px(0.5)
+            || (measured.height - current.height).abs() > px(0.5))
 }
 
 fn drag_window(window: &mut Window) {
@@ -403,7 +413,7 @@ pub(crate) fn render_scroll_bar_card(
     );
 
     v_flex()
-        .w(px(SCROLL_BAR_SIZE.0))
+        .flex_none()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
@@ -458,7 +468,7 @@ impl ScrollBar {
         Self {
             controller,
             focus_handle,
-            warning_expanded: false,
+            last_resized: Rc::new(Cell::new(None)),
             display_state: initial_state,
             _subscription: subscription,
         }
@@ -476,7 +486,7 @@ impl ScrollBar {
 }
 
 impl Render for ScrollBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let controller = self.controller.read(cx);
         if !controller.has_scroll() {
             return div().id("scroll-bar").size_full();
@@ -494,18 +504,10 @@ impl Render for ScrollBar {
         let can_export = started && !finishing;
         let info = scroll_status_info(&snap);
         let show_warning = !preview_visible && info.warning.is_some();
-        if self.warning_expanded != show_warning {
-            self.warning_expanded = show_warning;
-            let target_h = if show_warning {
-                SCROLL_BAR_SIZE.1 + SCROLL_BAR_WARNING_HEIGHT
-            } else {
-                SCROLL_BAR_SIZE.1
-            };
-            window.resize(size(px(SCROLL_BAR_SIZE.0), px(target_h)));
-        }
 
         let theme = cx.theme().clone();
         let select_controller = self.controller.clone();
+        let last_resized = self.last_resized.clone();
         let warning_row = info.warning.filter(|_| show_warning).map(|warning| {
             h_flex()
                 .w_full()
@@ -534,7 +536,8 @@ impl Render for ScrollBar {
             .id("scroll-bar")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .size_full()
+            .flex()
+            .items_start()
             .on_action(cx.listener(|this, _: &FinishCopy, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
                     this.finish(ScrollFinishAction::Copy, cx);
@@ -587,8 +590,24 @@ impl Render for ScrollBar {
                     warning_row,
                     &theme,
                 )
-                .size_full()
-                .overflow_hidden(),
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let next = bounds.size;
+                            if should_resize_scroll_bar(window.viewport_size(), next)
+                                && last_resized.get() != Some(next)
+                            {
+                                last_resized.set(Some(next));
+                                window.resize(next);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                ),
             )
     }
 }
