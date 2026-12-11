@@ -207,9 +207,12 @@ impl OverlayView {
             self.style_open = false;
         }
         let bar_size = if self.scroll_annotation.is_some() {
-            size(
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
+            self.toolbar_bounds.get().map_or(
+                size(
+                    px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
+                    px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
+                ),
+                |bounds| bounds.size,
             )
         } else {
             let width = self

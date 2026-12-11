@@ -196,3 +196,16 @@ fn follow_live_preview_request_stays_stable_as_height_grows() {
     assert!(!manual.2);
     assert_ne!(manual.0, 0);
 }
+
+#[test]
+fn scroll_bar_resizes_when_content_width_or_height_changes() {
+    let initial = size(px(SCROLL_BAR_SIZE.0), px(SCROLL_BAR_SIZE.1));
+    assert!(!should_resize_scroll_bar(initial, size(px(0.), px(36.))));
+    assert!(!should_resize_scroll_bar(initial, size(px(586.2), px(36.1))));
+    assert!(should_resize_scroll_bar(initial, size(px(644.), px(36.))));
+    assert!(should_resize_scroll_bar(initial, size(px(480.), px(36.))));
+    assert!(should_resize_scroll_bar(
+        initial,
+        size(px(SCROLL_BAR_SIZE.0), px(SCROLL_BAR_EXPANDED_HEIGHT))
+    ));
+}
