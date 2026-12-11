@@ -150,7 +150,11 @@ impl OverlayView {
             | ToolbarItem::Text
             | ToolbarItem::Step
             | ToolbarItem::Spotlight
-            | ToolbarItem::Loupe => {}
+            | ToolbarItem::Loupe
+            | ToolbarItem::ScrollAutoUp
+            | ToolbarItem::ScrollAutoDown
+            | ToolbarItem::ScrollPreviewToggle
+            | ToolbarItem::ScrollReset => {}
         }
     }
 
@@ -267,6 +271,7 @@ impl OverlayView {
                                 multi_count: multi.then_some(count),
                                 can_undo,
                                 capture_actions_disabled: multi || composed,
+                                include_scroll_only: false,
                                 anim_format_label: Some(anim_label.as_str()),
                                 allow_wrap: false,
                                 show_empty_more: false,

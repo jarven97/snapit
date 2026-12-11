@@ -21,6 +21,10 @@ pub enum ToolbarItem {
     Undo,
     Clear,
     Scroll,
+    ScrollAutoUp,
+    ScrollAutoDown,
+    ScrollPreviewToggle,
+    ScrollReset,
     RecordAnimation,
     RecordVideo,
     Edit,
@@ -32,7 +36,7 @@ pub enum ToolbarItem {
 }
 
 impl ToolbarItem {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::Rect,
         Self::Arrow,
         Self::Line,
@@ -45,6 +49,10 @@ impl ToolbarItem {
         Self::Undo,
         Self::Clear,
         Self::Scroll,
+        Self::ScrollAutoUp,
+        Self::ScrollAutoDown,
+        Self::ScrollPreviewToggle,
+        Self::ScrollReset,
         Self::RecordAnimation,
         Self::RecordVideo,
         Self::Edit,
@@ -69,6 +77,10 @@ impl ToolbarItem {
             Self::Undo => "undo",
             Self::Clear => "clear",
             Self::Scroll => "scroll",
+            Self::ScrollAutoUp => "scroll_auto_up",
+            Self::ScrollAutoDown => "scroll_auto_down",
+            Self::ScrollPreviewToggle => "scroll_preview_toggle",
+            Self::ScrollReset => "scroll_reset",
             Self::RecordAnimation => "record_animation",
             Self::RecordVideo => "record_video",
             Self::Edit => "edit",
@@ -94,6 +106,10 @@ impl ToolbarItem {
             "undo" => Some(Self::Undo),
             "clear" => Some(Self::Clear),
             "scroll" => Some(Self::Scroll),
+            "scroll_auto_up" => Some(Self::ScrollAutoUp),
+            "scroll_auto_down" => Some(Self::ScrollAutoDown),
+            "scroll_preview_toggle" => Some(Self::ScrollPreviewToggle),
+            "scroll_reset" => Some(Self::ScrollReset),
             "record_animation" => Some(Self::RecordAnimation),
             "record_video" => Some(Self::RecordVideo),
             "edit" => Some(Self::Edit),
@@ -124,6 +140,17 @@ impl ToolbarItem {
     /// Annotation tools plus undo/clear are omitted during multi-region captures.
     pub fn is_annotation_related(self) -> bool {
         self.as_annotation_tool().is_some() || matches!(self, Self::Undo | Self::Clear)
+    }
+
+    /// Controls that only apply while a scrolling capture is active.
+    pub fn is_scroll_only(self) -> bool {
+        matches!(
+            self,
+            Self::ScrollAutoUp
+                | Self::ScrollAutoDown
+                | Self::ScrollPreviewToggle
+                | Self::ScrollReset
+        )
     }
 }
 
@@ -241,6 +268,19 @@ impl ToolbarConfig {
                         })
                         .unwrap_or(slots.len());
                     slots.insert(insert_at, ToolbarSlot::Item(item));
+                } else if item.is_scroll_only() {
+                    let anchor = slots.iter().rposition(|slot| {
+                        matches!(
+                            slot,
+                            ToolbarSlot::Item(existing)
+                                if *existing == ToolbarItem::Scroll || existing.is_scroll_only()
+                        )
+                    });
+                    if let Some(ix) = anchor {
+                        slots.insert(ix + 1, ToolbarSlot::Item(item));
+                    } else {
+                        slots.push(ToolbarSlot::Item(item));
+                    }
                 } else {
                     slots.push(ToolbarSlot::Item(item));
                 }
@@ -502,6 +542,18 @@ impl ToolbarConfig {
         annotations.toolbar_hidden = hidden;
         annotations.sanitize();
     }
+
+    /// Returns visible scrolling-capture-only control buttons in the user's
+    /// configured toolbar order.
+    pub fn visible_scroll_control_items(&self) -> Vec<ToolbarItem> {
+        self.slots
+            .iter()
+            .filter_map(|slot| match slot {
+                ToolbarSlot::Item(item) if item.is_scroll_only() => Some(*item),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 fn default_toolbar_slots() -> Vec<ToolbarSlot> {
@@ -521,6 +573,10 @@ fn default_toolbar_slots() -> Vec<ToolbarSlot> {
         ToolbarSlot::Item(ToolbarItem::Clear),
         ToolbarSlot::Divider,
         ToolbarSlot::Item(ToolbarItem::Scroll),
+        ToolbarSlot::Item(ToolbarItem::ScrollAutoUp),
+        ToolbarSlot::Item(ToolbarItem::ScrollAutoDown),
+        ToolbarSlot::Item(ToolbarItem::ScrollPreviewToggle),
+        ToolbarSlot::Item(ToolbarItem::ScrollReset),
         ToolbarSlot::Item(ToolbarItem::RecordAnimation),
         ToolbarSlot::Item(ToolbarItem::RecordVideo),
         ToolbarSlot::Item(ToolbarItem::Edit),
@@ -559,155 +615,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Config;
-
-    #[test]
-    fn toolbar_config_supports_custom_groups_more_position_visibility_and_roundtrip() {
-        let mut config = Config::default();
-        assert!(config.capture.toolbar.is_default());
-
-        let copy_ix = config
-            .capture
-            .toolbar
-            .slots
-            .iter()
-            .position(|slot| *slot == ToolbarSlot::Item(ToolbarItem::Copy))
-            .unwrap();
-        let new_ix = config.capture.toolbar.move_slot(copy_ix, -1).unwrap();
-        assert_eq!(new_ix, copy_ix - 1);
-
-        let div_ix = config.capture.toolbar.insert_divider_after(0).unwrap();
-        assert_eq!(config.capture.toolbar.slots[div_ix], ToolbarSlot::Divider);
-        assert!(config.capture.toolbar.insert_divider_after(0).is_none());
-        assert!(config.capture.toolbar.remove_divider_at(div_ix));
-
-        let scroll_ix = config
-            .capture
-            .toolbar
-            .slots
-            .iter()
-            .position(|slot| *slot == ToolbarSlot::Item(ToolbarItem::Scroll))
-            .unwrap();
-        assert!(config.capture.toolbar.hide_item_at(scroll_ix));
-        assert!(config.capture.toolbar.hidden.contains(&ToolbarItem::Scroll));
-
-        config.capture.toolbar.set_show_more(true);
-        assert!(config.capture.toolbar.show_more);
-        assert!(!config.capture.toolbar.is_default());
-
-        let encoded = config.to_toml().unwrap();
-        let decoded = Config::from_toml(&encoded).unwrap();
-        assert_eq!(decoded.capture.toolbar, config.capture.toolbar);
-
-        config
-            .capture
-            .toolbar
-            .sync_annotation_toolbar(&mut config.annotations);
-        assert_eq!(
-            config.annotations.toolbar_order.len(),
-            AnnotationTool::ALL.len()
-        );
-
-        assert!(config.capture.toolbar.show_item(ToolbarItem::Scroll).is_some());
-        assert!(!config.capture.toolbar.hidden.contains(&ToolbarItem::Scroll));
-
-        config.capture.toolbar.reset();
-        assert!(config.capture.toolbar.is_default());
-    }
-
-    #[test]
-    fn toolbar_config_dnd_methods_handle_reordering_showing_hiding_and_dividers() {
-        let mut tb = ToolbarConfig::default();
-
-        // move_slot_to: moving left, moving right, moving to end, no-op on self
-        let copy_ix = tb
-            .slots
-            .iter()
-            .position(|slot| *slot == ToolbarSlot::Item(ToolbarItem::Copy))
-            .unwrap();
-        assert!(!tb.move_slot_to(copy_ix, copy_ix));
-        assert!(!tb.move_slot_to(copy_ix, copy_ix + 1));
-        assert!(tb.move_slot_to(copy_ix, 0));
-        assert_eq!(tb.slots[0], ToolbarSlot::Item(ToolbarItem::Copy));
-        let len = tb.slots.len();
-        assert!(tb.move_slot_to(0, len));
-        assert_eq!(tb.slots.last(), Some(&ToolbarSlot::Item(ToolbarItem::Copy)));
-
-        // move_slot_to cleans up adjacent dividers via sanitize
-        assert!(tb.insert_divider_at(1));
-        assert_eq!(tb.slots[1], ToolbarSlot::Divider);
-        assert!(!tb.insert_divider_at(0));
-        assert!(!tb.insert_divider_at(1));
-        assert!(!tb.insert_divider_at(2));
-        assert!(!tb.insert_divider_at(tb.slots.len()));
-
-        // hide_item_at_pool_pos and move_hidden_item
-        assert!(tb.hide_item_at_pool_pos(0, None));
-        let first_hidden = tb.hidden[0];
-        let second_ix = tb
-            .slots
-            .iter()
-            .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
-            .unwrap();
-        assert!(tb.hide_item_at_pool_pos(second_ix, Some(0)));
-        assert_eq!(tb.hidden.len(), 2);
-        let top_hidden = tb.hidden[0];
-        assert_ne!(top_hidden, first_hidden);
-        assert!(tb.move_hidden_item(top_hidden, 2));
-        assert_eq!(tb.hidden, vec![first_hidden, top_hidden]);
-        assert!(!tb.move_hidden_item(ToolbarItem::Copy, 0));
-
-        // show_item_at
-        assert!(tb.show_item_at(top_hidden, 0));
-        assert_eq!(tb.slots[0], ToolbarSlot::Item(top_hidden));
-        assert!(!tb.show_item_at(top_hidden, 0));
-
-        // show_more_at
-        tb.set_show_more(false);
-        assert!(tb.show_more_at(1));
-        assert!(tb.show_more);
-        assert_eq!(tb.slots[1], ToolbarSlot::More);
-        let end = tb.slots.len();
-        assert!(tb.show_more_at(end));
-        assert_eq!(tb.slots.last(), Some(&ToolbarSlot::More));
-
-        // Refuse hiding the last visible item
-        while tb.visible_item_count() > 1 {
-            let ix = tb
-                .slots
-                .iter()
-                .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
-                .unwrap();
-            assert!(tb.hide_item_at_pool_pos(ix, None));
-        }
-        let last_ix = tb
-            .slots
-            .iter()
-            .position(|slot| matches!(slot, ToolbarSlot::Item(_)))
-            .unwrap();
-        assert!(!tb.hide_item_at_pool_pos(last_ix, None));
-    }
-
-    #[test]
-    fn newly_added_annotation_tools_join_annotation_group_in_existing_configs() {
-        let old_toml = r#"
-[capture.toolbar]
-slots = ["rect", "arrow", "line", "pen", "mosaic", "text", "step", "more", "divider", "undo", "clear", "divider", "scroll", "record_animation", "record_video", "edit", "divider", "ocr", "pin", "save", "cancel", "copy"]
-"#;
-        let config = Config::from_toml(old_toml).unwrap();
-        let slots = &config.capture.toolbar.slots;
-        let step_ix = slots
-            .iter()
-            .position(|s| *s == ToolbarSlot::Item(ToolbarItem::Step))
-            .unwrap();
-        let more_ix = slots
-            .iter()
-            .position(|s| *s == ToolbarSlot::More)
-            .unwrap();
-        assert_eq!(slots[step_ix + 1], ToolbarSlot::Item(ToolbarItem::Spotlight));
-        assert_eq!(slots[step_ix + 2], ToolbarSlot::Item(ToolbarItem::Loupe));
-        assert!(step_ix + 2 < more_ix);
-    }
-}
+#[path = "toolbar_tests.rs"]
+mod tests;

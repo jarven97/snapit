@@ -374,6 +374,7 @@ impl OverlayView {
             controller.clone(),
             &snap,
             &AppSettings::get(cx).annotations,
+            &AppSettings::get(cx).capture.toolbar,
             Some(current),
             preview_visible,
             can_act,

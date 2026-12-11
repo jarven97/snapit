@@ -41,6 +41,7 @@ pub struct CaptureToolbarOptions<'a> {
     pub multi_count: Option<usize>,
     pub can_undo: bool,
     pub capture_actions_disabled: bool,
+    pub include_scroll_only: bool,
     pub anim_format_label: Option<&'a str>,
     pub allow_wrap: bool,
     pub show_empty_more: bool,
@@ -111,7 +112,10 @@ pub fn render_capture_toolbar(options: CaptureToolbarOptions<'_>, theme: &Theme)
         .hidden
         .iter()
         .copied()
-        .filter(|item| !multi || !item.is_annotation_related())
+        .filter(|item| {
+            (!multi || !item.is_annotation_related())
+                && (options.include_scroll_only || !item.is_scroll_only())
+        })
         .collect();
 
     let mut toolbar = Toolbar::new(options.toolbar_id);
@@ -281,7 +285,9 @@ pub fn render_capture_toolbar(options: CaptureToolbarOptions<'_>, theme: &Theme)
                 has_rendered_item = true;
             }
             ToolbarSlot::Item(item) => {
-                if multi && item.is_annotation_related() {
+                if (multi && item.is_annotation_related())
+                    || (!options.include_scroll_only && item.is_scroll_only())
+                {
                     continue;
                 }
                 toolbar = flush_divider(toolbar, &mut pending_divider, &mut divider_ordinal);

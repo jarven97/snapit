@@ -431,6 +431,7 @@ impl SettingsView {
                                 multi_count: None,
                                 can_undo: true,
                                 capture_actions_disabled: false,
+                                include_scroll_only: true,
                                 anim_format_label: Some(anim_label.as_str()),
                                 allow_wrap: false,
                                 show_empty_more: true,
