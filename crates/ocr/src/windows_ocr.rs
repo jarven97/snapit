@@ -259,6 +259,7 @@ mod mapping {
         None
     }
 
+    #[cfg(test)]
     pub fn text_blocks_from_mapped_lines(
         lines: impl IntoIterator<Item = MappedLine>,
     ) -> Vec<TextBlock> {
