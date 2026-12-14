@@ -166,6 +166,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+host_triple() {
+  local rustc_bin="${RUSTC:-rustc}"
+  "$rustc_bin" -vV 2>/dev/null | awk '/^host:/ { print $2; exit }' || true
+}
+
+resolve_bundle_target() {
+  if [[ -n "$TARGET" ]]; then
+    printf '%s\n' "$TARGET"
+    return
+  fi
+  case "$BIN" in
+    *aarch64-apple-darwin*) printf 'aarch64-apple-darwin\n'; return ;;
+    *x86_64-apple-darwin*) printf 'x86_64-apple-darwin\n'; return ;;
+  esac
+  host_triple
+}
+
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$ROOT/macos/Info.plist" "$CONTENTS/Info.plist"
 if [[ -x /usr/libexec/PlistBuddy ]]; then
@@ -176,6 +193,14 @@ printf 'APPL????' > "$CONTENTS/PkgInfo"
 cp "$BIN" "$CONTENTS/MacOS/SnapIt"
 chmod +x "$CONTENTS/MacOS/SnapIt"
 cp "$ICON" "$CONTENTS/Resources/AppIcon.icns"
+
+BUNDLE_TARGET="$(resolve_bundle_target)"
+RAPIDOCR_DYLIB="$ROOT/vendor/rapidocrlite/$BUNDLE_TARGET/librapidocrlite.dylib"
+if [[ -n "$BUNDLE_TARGET" && -f "$RAPIDOCR_DYLIB" ]]; then
+  mkdir -p "$CONTENTS/Frameworks"
+  cp "$RAPIDOCR_DYLIB" "$CONTENTS/Frameworks/librapidocrlite.dylib"
+  chmod 755 "$CONTENTS/Frameworks/librapidocrlite.dylib"
+fi
 
 codesign --sign - --force --deep "$TEMP_APP"
 

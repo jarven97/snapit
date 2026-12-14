@@ -1,4 +1,4 @@
-﻿; SnapIt installer, all users (Program Files). Compiled by
+; SnapIt installer, all users (Program Files). Compiled by
 ; scripts/bundle-windows.sh:
 ;   makensis -DVERSION=.. -DVERSIONQUAD=.. -DBIN=.. -DICON=.. -DOUT=.. snapit.nsi
 
@@ -98,6 +98,9 @@ Section "SnapIt" SecMain
   SetOutPath "$INSTDIR"
   File "/oname=SnapIt.exe" "${BIN}"
   File "/oname=SnapIt.ico" "${ICON}"
+!ifdef RAPIDOCR_DLL
+  File "/oname=rapidocrlite.dll" "${RAPIDOCR_DLL}"
+!endif
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\SnapIt"
@@ -137,6 +140,7 @@ Section "Uninstall"
   SetRegView 64
   Delete "$INSTDIR\SnapIt.exe"
   Delete "$INSTDIR\SnapIt.ico"
+  Delete "$INSTDIR\rapidocrlite.dll"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$DESKTOP\SnapIt.lnk"
