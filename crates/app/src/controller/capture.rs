@@ -566,7 +566,14 @@ impl Controller {
             && !multi
             && image.is_some()
             && record_target.is_some();
-        if !record_now && !scroll_now {
+        let inline_ocr_slot = (matches!(command, SessionCommand::Recognize)
+            && !composed
+            && !multi
+            && image.is_some())
+        .then(|| active.session.read(cx).toolbar_frame_ix())
+        .flatten();
+        let inline_ocr_now = inline_ocr_slot.is_some();
+        if !record_now && !scroll_now && !inline_ocr_now {
             if matches!(
                 command,
                 SessionCommand::Cancel | SessionCommand::Copy | SessionCommand::Pin
@@ -577,7 +584,7 @@ impl Controller {
                 self.pending_restore_app = None;
             }
             self.close_selection(cx);
-        } else {
+        } else if !inline_ocr_now {
             // Recording/scrolling set their own busy phase synchronously.
             self.handoff_busy();
         }
@@ -610,7 +617,27 @@ impl Controller {
                 // Open after the overlays are gone so the pin is not stacked beneath them.
                 self.open_pin_async(captured, placement, cx);
             }
-            (SessionCommand::Recognize, Some(captured)) => self.recognize(captured, cx),
+            (SessionCommand::Recognize, Some(captured)) => {
+                if let Some(slot) = inline_ocr_slot
+                    && let Some(overlay) = self
+                        .selection
+                        .as_ref()
+                        .and_then(|active| active.overlays.iter().find(|o| o.slot == slot))
+                {
+                    let view = overlay.view.clone();
+                    let (img_w, img_h) = captured.clean_sdr.dimensions();
+                    let ocr_task = self.start_inline_ocr(
+                        captured.clean_sdr,
+                        Some((captured.composition, captured.scale)),
+                        cx,
+                    );
+                    view.update(cx, |view, cx| {
+                        view.start_inline_ocr(img_w, img_h, ocr_task, cx)
+                    });
+                } else {
+                    self.recognize(captured, cx);
+                }
+            }
             (SessionCommand::Edit, Some(captured)) => {
                 let display_id = record_target
                     .filter(|_| !multi)
@@ -635,7 +662,7 @@ impl Controller {
         // Copy/Save replace the capture owner with an Encoding owner. Cancel,
         // Pin, Recognize, and rejected commands explicitly release the capture
         // phase; closing the selection itself is not a state transition.
-        if !record_now && !scroll_now {
+        if !record_now && !scroll_now && !inline_ocr_now {
             self.finish_selection_busy(capture_busy);
             if !async_still {
                 self.retire_log_operation();
@@ -644,7 +671,7 @@ impl Controller {
         // Copy and Save flush the hidden overlays from their async completion
         // (after the clipboard/file write). Every other command has no such
         // late work, so release the overlays now rather than leaking them.
-        if !matches!(command, SessionCommand::Copy | SessionCommand::Save) {
+        if !matches!(command, SessionCommand::Copy | SessionCommand::Save) && !inline_ocr_now {
             self.finish_pending_close(cx);
         }
         cx.notify();

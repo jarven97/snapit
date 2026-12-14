@@ -99,6 +99,7 @@ impl OverlayView {
             })
             .and_then(|bounds| ResizeHandle::at(bounds, event.position));
         if let Some(handle) = handle {
+            self.ocr.clear();
             self.hover_handle = Some(handle);
             self.session.update(cx, |session, cx| {
                 session.begin_resize(frame_ix, handle, cx);
@@ -106,6 +107,9 @@ impl OverlayView {
             return;
         }
         self.hover_handle = None;
+        if self.inline_ocr_mouse_down(event.position, event.modifiers, cx) {
+            return;
+        }
         let inside_selection = self.session.update(cx, |session, cx| {
             session.activate_selection_at(frame_ix, event.position, cx)
         });
@@ -285,6 +289,13 @@ impl OverlayView {
         if !self.selection_committed(cx) || self.session.read(cx).collecting() {
             cx.notify();
         }
+        if self.inline_ocr_mouse_move(
+            event.position,
+            event.pressed_button == Some(MouseButton::Left),
+            cx,
+        ) {
+            return;
+        }
         let frame_ix = self.frame_ix;
         let mapped = self
             .session
@@ -330,6 +341,9 @@ impl OverlayView {
         self.pointer = Some(event.position);
         cx.notify();
         if self.toolbar_drag.take().is_some() {
+            return;
+        }
+        if self.inline_ocr_mouse_up(cx) {
             return;
         }
         if self.scroll_annotation.is_some() {
@@ -392,6 +406,10 @@ impl OverlayView {
             // A genuine right-click keeps `event.modifiers.control` when Ctrl
             // is physically down, so it still takes the cancel path below.
             self.on_mouse_down(event, window, cx);
+            return;
+        }
+        if self.ocr.is_active() {
+            self.exit_inline_ocr(cx);
             return;
         }
         self.hover_handle = None;
@@ -576,6 +594,10 @@ impl OverlayView {
             if handled {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.inline_ocr_key_down(event, cx) {
+            cx.stop_propagation();
             return;
         }
         let stroke = &event.keystroke;

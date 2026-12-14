@@ -38,6 +38,7 @@ use snapit_store::{
 
 mod ime;
 mod input;
+mod ocr;
 mod paint;
 mod platform_window;
 mod render;
@@ -303,6 +304,8 @@ pub struct OverlayView {
     style_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
+    /// In-place OCR session directly over the committed selection.
+    ocr: crate::ocr_view::inline::InlineOcrSession,
     #[cfg(target_os = "macos")]
     typing_ime_active: bool,
     _subscription: Subscription,
@@ -483,6 +486,7 @@ impl OverlayView {
             toolbar_bounds: Rc::new(Cell::new(None)),
             style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
+            ocr: Default::default(),
             #[cfg(target_os = "macos")]
             typing_ime_active: false,
             _subscription: subscription,

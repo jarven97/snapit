@@ -107,6 +107,7 @@ impl OverlayView {
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = item.as_annotation_tool() {
+            self.ocr.clear();
             let tool = crate::annotate::Tool::from_key(key);
             let same = self.session.read(cx).annotations().tool() == tool
                 && self.session.read(cx).annotations().selected().is_none();
@@ -137,7 +138,13 @@ impl OverlayView {
                 self.request(SessionCommand::Record(RecordFormat::Mp4), cx)
             }
             ToolbarItem::Edit => self.request(SessionCommand::Edit, cx),
-            ToolbarItem::Ocr => self.request(SessionCommand::Recognize, cx),
+            ToolbarItem::Ocr => {
+                if self.ocr.is_active() {
+                    self.exit_inline_ocr(cx);
+                } else {
+                    self.request(SessionCommand::Recognize, cx);
+                }
+            }
             ToolbarItem::Pin => self.request(SessionCommand::Pin, cx),
             ToolbarItem::Save => self.request(SessionCommand::Save, cx),
             ToolbarItem::Cancel => self.request(SessionCommand::Cancel, cx),
@@ -179,7 +186,8 @@ impl OverlayView {
         let composed = session.is_composed();
         let count = session.selection_count();
         let show_style = !multi && (self.style_open || picked);
-        if !show_style {
+        let show_ocr_bar = !multi && !show_style && (self.ocr.is_done() || self.ocr.is_failed());
+        if !show_style && !show_ocr_bar {
             self.style_bounds.set(None);
         }
         let toolbar_width = self
@@ -189,7 +197,7 @@ impl OverlayView {
         let toolbar_size = size(toolbar_width, px(TOOLBAR_HEIGHT));
         let origin = self.toolbar_place(selection, viewport, toolbar_size);
         let style_row_size = style_row_size_from_measurement(self.style_bounds.get());
-        let style_origin = show_style
+        let style_origin = (show_style || show_ocr_bar)
             .then(|| style_row_origin(origin, viewport.size, toolbar_size, style_row_size));
         let right = selection.origin.x + selection.size.width;
         let anchored_right = right >= px(TOOLBAR_WIDTH);
@@ -288,6 +296,27 @@ impl OverlayView {
                     }),
             )
             .when_some(style_origin, |this, style_origin| {
+                let style_offset = style_origin - origin;
+                let card = capture_toolbar::toolbar_card(&theme)
+                    .absolute()
+                    .h(px(STYLE_ROW_HEIGHT))
+                    .left(style_offset.x)
+                    .top(style_offset.y)
+                    .occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        canvas(
+                            move |bounds, _, _| style_bounds.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                if show_ocr_bar {
+                    return this.child(card.child(self.render_inline_ocr_bar_content(&theme, cx)));
+                }
                 let delete_overlay = overlay.clone();
                 let on_delete = picked.then(|| -> capture_toolbar::DeleteHandler {
                     Box::new(move |_, _, cx| {
@@ -298,27 +327,8 @@ impl OverlayView {
                         });
                     })
                 });
-                let style_offset = style_origin - origin;
                 this.child(
-                    capture_toolbar::toolbar_card(&theme)
-                        .absolute()
-                        .h(px(STYLE_ROW_HEIGHT))
-                        .left(style_offset.x)
-                        .top(style_offset.y)
-                        .occlude()
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            canvas(
-                                move |bounds, _, _| style_bounds.set(Some(bounds)),
-                                |_, _, _, _| (),
-                            )
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
-                        )
-                        .child(capture_toolbar::render_annotation_style_bar(
+                    card.child(capture_toolbar::render_annotation_style_bar(
                             "sel-style",
                             active_tool,
                             style_size,
