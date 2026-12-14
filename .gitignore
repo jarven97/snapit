@@ -6,6 +6,7 @@
 /models
 *.rten
 *.onnx
+!vendor/rapidocrlite/models/*.onnx
 
 # Packaging output (Windows setup.exe and macOS DMG/zip → dist/; macOS .app is under target/macos/ or dist/)
 /dist/
