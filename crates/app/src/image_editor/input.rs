@@ -152,6 +152,10 @@ impl ImageEditorView {
             self.start_pan(MouseButton::Left, event.position, cx);
             return;
         }
+        if self.inline_ocr_mouse_down(event.position, event.modifiers, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.crop_mode {
             if let Some(px_pt) = self.to_pixel_coords(event.position) {
                 let (img_w, img_h) = self.image.dimensions();
@@ -235,6 +239,13 @@ impl ImageEditorView {
             cx.notify();
             return;
         }
+        if self.inline_ocr_mouse_move(
+            event.position,
+            event.pressed_button == Some(MouseButton::Left),
+            cx,
+        ) {
+            return;
+        }
         if let Some(mut drag) = self.crop_drag {
             if event.pressed_button != Some(MouseButton::Left) {
                 if !drag.moved && drag.handle == CropHandle::New {
@@ -309,6 +320,9 @@ impl ImageEditorView {
             cx.notify();
             return;
         }
+        if self.inline_ocr_mouse_up(cx) {
+            return;
+        }
         if let Some(drag) = self.crop_drag.take() {
             if !drag.moved && drag.handle == CropHandle::New {
                 self.crop = drag.start_crop;
@@ -328,6 +342,10 @@ impl ImageEditorView {
     }
 
     pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_ocr_key_down(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let stroke = &event.keystroke;
         let plain = !stroke.modifiers.control
             && !stroke.modifiers.platform

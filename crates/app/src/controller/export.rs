@@ -1,5 +1,8 @@
 use super::*;
 
+pub(crate) type InlineOcrResult =
+    std::result::Result<(Vec<snapit_ocr::TextBlock>, String, &'static str), String>;
+
 impl Controller {
     pub fn reset_ocr_engine(&mut self) {
         self.ocr_engine_revision = self.ocr_engine_revision.wrapping_add(1);
@@ -12,9 +15,7 @@ impl Controller {
         if self.ocr_engine.is_some() {
             return;
         }
-        let options = OcrOptions::default().with_languages(settings_view::ocr_languages(
-            &AppSettings::get(cx).ocr.language,
-        ));
+        let options = ocr_options(cx);
         let revision = self.ocr_engine_revision;
         cx.spawn(async move |this, cx| {
             let engine = cx
@@ -74,10 +75,6 @@ impl Controller {
     pub(crate) fn remember_and_pin(&mut self, captured: Captured, cx: &mut Context<Self>) {
         self.remember(&captured, cx);
         self.open_pin_async(captured, None, cx);
-    }
-
-    pub(crate) fn recognize_captured(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.recognize(captured, cx);
     }
 
     pub(super) fn open_pin_async(
@@ -428,6 +425,88 @@ impl Controller {
         .detach();
     }
 
+    /// Run OCR on `clean_sdr` in the background using the cached OCR engine
+    /// (caching it back on completion) and optionally recording the capture to
+    /// history. Shared by inline OCR in `OverlayView` and `ImageEditorView`.
+    pub(crate) fn start_inline_ocr(
+        &mut self,
+        clean_sdr: Arc<ImageSource>,
+        history_entry: Option<(Arc<crate::export::ExportComposition>, f32)>,
+        cx: &mut Context<Self>,
+    ) -> Task<InlineOcrResult> {
+        let engine = self.ocr_engine.clone();
+        let options = ocr_options(cx);
+        let (width, height) = clean_sdr.dimensions();
+        let started = Instant::now();
+        let backend_setting = options.backend.as_str();
+        let language_setting = AppSettings::get(cx).ocr.language.clone();
+        let engine_revision = self.ocr_engine_revision;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let engine: Arc<dyn OcrEngine> = match engine {
+                        Some(engine) => engine,
+                        None => Arc::from(snapit_ocr::engine_with(&options)?),
+                    };
+                    let blocks = snapit_ocr::recognize_rows(
+                        engine.as_ref(),
+                        clean_sdr.width(),
+                        clean_sdr.height(),
+                        |start, rows| clean_sdr.read_rows(start, rows),
+                    )?;
+                    Ok::<_, anyhow::Error>((engine, blocks))
+                })
+                .await;
+
+            match result {
+                Ok((engine, blocks)) => {
+                    let name = engine.name();
+                    let text = snapit_ocr::blocks_to_text(&blocks);
+                    log::info!(
+                        "ocr (inline): engine={name} size={width}x{height} lines={} chars={} in {:.1} ms",
+                        blocks.len(),
+                        text.chars().count(),
+                        ms(started.elapsed()),
+                    );
+                    this.update(cx, |this, cx| {
+                        if this.ocr_engine_revision == engine_revision {
+                            this.ocr_engine = Some(engine);
+                        }
+                        if let Some((composition, scale)) = history_entry {
+                            HistoryStore::global(cx).update(cx, |history, cx| {
+                                history.add_image(composition, scale, Some(text.clone()), cx)
+                            });
+                        }
+                    })
+                    .ok();
+                    Ok((blocks, text, name))
+                }
+                Err(err) => {
+                    log::error!(
+                        "ocr (inline) failed (size={width}x{height}, backend={backend_setting}, language={language_setting}) in {:.1} ms: {err:#}",
+                        ms(started.elapsed()),
+                    );
+                    if let Some((composition, scale)) = history_entry {
+                        this.update(cx, |_, cx| {
+                            HistoryStore::global(cx).update(cx, |history, cx| {
+                                history.add_image(composition, scale, None, cx)
+                            });
+                        })
+                        .ok();
+                    }
+                    Err(format!("{err:#}"))
+                }
+            }
+        })
+    }
+
+    pub(crate) fn recognize_crop(&mut self, crop: snapit_capture::RgbaImage, cx: &mut Context<Self>) {
+        let image = Arc::new(crop);
+        let render = Some(session::render_image(&image));
+        let source = Arc::new(ImageSource::Memory(image.clone()));
+        self.run_panel_ocr(source, Some(image), render, None, cx);
+    }
+
     pub(super) fn recognize(&mut self, captured: Captured, cx: &mut Context<Self>) {
         let Captured {
             clean_sdr,
@@ -435,13 +514,34 @@ impl Controller {
             scale,
             ..
         } = captured;
-        self.ocr = OcrState::Running;
+        let preview = match clean_sdr.as_ref() {
+            ImageSource::Memory(img) => Some(img.clone()),
+            ImageSource::Disk(_) => None,
+        };
+        let render = preview.as_ref().map(|img| session::render_image(img));
+        self.run_panel_ocr(clean_sdr, preview, render, Some((composition, scale)), cx);
+    }
+
+    fn run_panel_ocr(
+        &mut self,
+        clean_sdr: Arc<ImageSource>,
+        preview: Option<Arc<snapit_capture::RgbaImage>>,
+        render: Option<Arc<gpui_kit::RenderImage>>,
+        history_entry: Option<(Arc<crate::export::ExportComposition>, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ocr = OcrState::Running {
+            image: preview.clone(),
+            render: render.clone(),
+        };
         let revision = self.begin_ocr_attempt();
         self.open_panel(Panel::Ocr, cx);
         let engine = self.ocr_engine.clone();
-        let options = OcrOptions::default().with_languages(settings_view::ocr_languages(
-            &AppSettings::get(cx).ocr.language,
-        ));
+        let options = ocr_options(cx);
+        let (width, height) = clean_sdr.dimensions();
+        let started = Instant::now();
+        let backend_setting = options.backend.as_str();
+        let language_setting = AppSettings::get(cx).ocr.language.clone();
         let engine_revision = self.ocr_engine_revision;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -461,30 +561,52 @@ impl Controller {
                 .await;
             this.update(cx, |this, cx| {
                 if !this.accept_ocr_result(revision) {
-                    // Superseded (or already completed): no history, clipboard,
-                    // or OCR panel update for the stale attempt.
                     return;
                 }
                 let text = result
                     .as_ref()
                     .ok()
                     .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
-                HistoryStore::global(cx).update(cx, |history, cx| {
-                    history.add_image(composition, scale, text.clone(), cx)
-                });
+                if let Some((composition, scale)) = history_entry {
+                    HistoryStore::global(cx).update(cx, |history, cx| {
+                        history.add_image(composition, scale, text.clone(), cx)
+                    });
+                }
                 this.ocr = match result {
-                    Ok((engine, _)) => {
+                    Ok((engine, blocks)) => {
                         let name = engine.name();
                         if this.ocr_engine_revision == engine_revision {
                             this.ocr_engine = Some(engine);
                         }
                         let text: SharedString = text.unwrap_or_default().into();
+                        log::info!(
+                            "ocr: engine={name} size={width}x{height} lines={} chars={} in {:.1} ms",
+                            blocks.len(),
+                            text.chars().count(),
+                            ms(started.elapsed()),
+                        );
                         if !text.is_empty() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                         }
-                        OcrState::Done { text, engine: name }
+                        OcrState::Done {
+                            image: preview,
+                            render,
+                            blocks,
+                            text,
+                            engine: name,
+                        }
                     }
-                    Err(err) => OcrState::Failed(format!("{err:#}").into()),
+                    Err(err) => {
+                        log::error!(
+                            "ocr failed (size={width}x{height}, backend={backend_setting}, language={language_setting}) in {:.1} ms: {err:#}",
+                            ms(started.elapsed()),
+                        );
+                        OcrState::Failed {
+                            image: preview,
+                            render,
+                            error: format!("{err:#}").into(),
+                        }
+                    }
                 };
                 cx.notify();
             })
@@ -493,6 +615,13 @@ impl Controller {
         .detach();
     }
 
+}
+
+fn ocr_options(cx: &App) -> OcrOptions {
+    let ocr = &AppSettings::get(cx).ocr;
+    OcrOptions::default()
+        .with_backend(snapit_ocr::OcrBackend::parse(&ocr.engine).unwrap_or_default())
+        .with_languages(settings_view::ocr_languages(&ocr.language))
 }
 
 /// Await a `prompt_for_new_path` answer; `None` when cancelled or failed.

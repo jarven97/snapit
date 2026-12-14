@@ -4,6 +4,7 @@
 
 mod geometry;
 mod input;
+mod ocr;
 mod render;
 mod render_chrome;
 #[cfg(test)]
@@ -201,6 +202,8 @@ pub struct ImageEditorView {
     focus_handle: FocusHandle,
     toast: Option<(SharedString, Instant)>,
     recorded_in_history: bool,
+    ocr: crate::ocr_view::inline::InlineOcrSession,
+    ocr_crop: Option<CropRect>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -349,6 +352,8 @@ impl ImageEditorView {
             focus_handle,
             toast: None,
             recorded_in_history: already_recorded,
+            ocr: Default::default(),
+            ocr_crop: None,
             _subscriptions: subscriptions,
         };
         let initial_range = if view.tiles.is_empty() {
@@ -678,14 +683,7 @@ impl ImageEditorView {
     }
 
     fn ocr_result(&mut self, cx: &mut Context<Self>) {
-        match self.export_captured(cx) {
-            Ok(captured) => {
-                Controller::global(cx).update(cx, |controller, cx| {
-                    controller.recognize_captured(captured, cx);
-                });
-            }
-            Err(err) => self.show_toast(format!("{err:#}"), cx),
-        }
+        self.toggle_inline_ocr(cx);
     }
 
 }

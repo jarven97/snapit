@@ -44,7 +44,7 @@ impl ImageEditorView {
                             Toolbar::new("image-editor-tools").min_h_0().p_0(),
                             "ed",
                             &AppSettings::get(cx).annotations,
-                            if self.crop_mode || self.pan_mode {
+                            if self.crop_mode || self.pan_mode || self.ocr.is_active() {
                                 None
                             } else {
                                 Some(current)
@@ -56,10 +56,13 @@ impl ImageEditorView {
                                 select_view.update(cx, |this, cx| {
                                     let same = !this.crop_mode
                                         && !this.pan_mode
+                                        && !this.ocr.is_active()
                                         && this.annotations.tool() == tool
                                         && this.annotations.selected().is_none();
                                     this.crop_mode = false;
                                     this.pan_mode = false;
+                                    this.ocr.clear();
+                                    this.ocr_crop = None;
                                     this.annotations.deselect();
                                     this.annotations.set_tool(tool);
                                     this.style_open = if same { !this.style_open } else { true };
@@ -93,6 +96,8 @@ impl ImageEditorView {
                                     if this.crop_mode {
                                         this.pan_mode = false;
                                         this.style_open = false;
+                                        this.ocr.clear();
+                                        this.ocr_crop = None;
                                         this.annotations.deselect();
                                     }
                                     cx.notify();
@@ -111,6 +116,8 @@ impl ImageEditorView {
                                     if this.pan_mode {
                                         this.crop_mode = false;
                                         this.style_open = false;
+                                        this.ocr.clear();
+                                        this.ocr_crop = None;
                                         this.annotations.deselect();
                                     }
                                     cx.notify();
@@ -127,6 +134,8 @@ impl ImageEditorView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let (w, h) = this.image.dimensions();
                                         this.crop = CropRect::full(w, h);
+                                        this.ocr.clear();
+                                        this.ocr_crop = None;
                                         cx.notify();
                                     })),
                             )
@@ -144,6 +153,7 @@ impl ImageEditorView {
                         Button::new("ed-ocr")
                             .ghost()
                             .small()
+                            .selected(self.ocr.is_active())
                             .icon(LucideIcon::ScanText)
                             .tooltip(t!("overlay.ocr").to_string())
                             .accessibility_label(t!("overlay.ocr").to_string())

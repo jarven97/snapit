@@ -15,9 +15,9 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, ClipboardItem, Context, Entity,
-    Global, Image, ImageFormat, Pixels, SharedString, Subscription, Task, TitlebarOptions,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px,
-    size,
+    Global, Image, ImageFormat, Pixels, RenderImage, SharedString, Subscription, Task,
+    TitlebarOptions, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, point, px, size,
 };
 use snapit_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
 use snapit_ocr::{OcrEngine, OcrOptions};
@@ -50,6 +50,7 @@ use crate::update_view::UpdateView;
 
 mod capture;
 mod export;
+pub(crate) use export::InlineOcrResult;
 mod panels;
 mod recording;
 mod scroll;
@@ -74,12 +75,22 @@ pub enum ScrollFinishAction {
 pub enum OcrState {
     #[default]
     Idle,
-    Running,
+    Running {
+        image: Option<Arc<RgbaImage>>,
+        render: Option<Arc<RenderImage>>,
+    },
     Done {
+        image: Option<Arc<RgbaImage>>,
+        render: Option<Arc<RenderImage>>,
+        blocks: Vec<snapit_ocr::TextBlock>,
         text: SharedString,
         engine: &'static str,
     },
-    Failed(SharedString),
+    Failed {
+        image: Option<Arc<RgbaImage>>,
+        render: Option<Arc<RenderImage>>,
+        error: SharedString,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

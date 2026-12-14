@@ -62,6 +62,12 @@ impl Render for OverlayView {
         // press will pick it instead of drawing.
         let cursor = if let Some(handle) = self.hover_handle {
             resize_cursor(Some(handle))
+        } else if self.ocr.is_active() {
+            if self.ocr.hovered_block().is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::Arrow
+            }
         } else if self.hover_shape {
             CursorStyle::OpenHand
         } else if collecting || committed.is_none() {
@@ -140,6 +146,10 @@ impl Render for OverlayView {
             .overflow_hidden()
             .cursor(cursor)
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                if this.ocr.is_active() {
+                    this.exit_inline_ocr(cx);
+                    return;
+                }
                 if this.typing(cx)
                     || this.session.read(cx).annotations().is_drawing_multi_arrow()
                 {
@@ -153,6 +163,10 @@ impl Render for OverlayView {
                 this.request(SessionCommand::Cancel, cx);
             }))
             .on_action(cx.listener(|this, _: &ConfirmSelection, _, cx| {
+                if this.ocr.is_active() {
+                    this.copy_inline_ocr_text(cx);
+                    return;
+                }
                 if this.typing(cx)
                     || this.session.read(cx).annotations().is_drawing_multi_arrow()
                 {
@@ -164,11 +178,13 @@ impl Render for OverlayView {
                 }
                 this.request(SessionCommand::Copy, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &CopySelection, _, cx| {
-                    this.request(SessionCommand::Copy, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
+                if this.ocr.is_active() {
+                    this.copy_inline_ocr_text(cx);
+                    return;
+                }
+                this.request(SessionCommand::Copy, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &SaveSelection, _, cx| {
                     this.request(SessionCommand::Save, cx)
@@ -178,7 +194,11 @@ impl Render for OverlayView {
                 cx.listener(|this, _: &PinSelection, _, cx| this.request(SessionCommand::Pin, cx)),
             )
             .on_action(cx.listener(|this, _: &RecognizeSelection, _, cx| {
-                this.request(SessionCommand::Recognize, cx)
+                if this.ocr.is_active() {
+                    this.exit_inline_ocr(cx);
+                } else {
+                    this.request(SessionCommand::Recognize, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ScrollCapture, _, cx| {
                 if this.session.read(cx).is_composed() {
@@ -459,6 +479,9 @@ impl Render for OverlayView {
                             .h(h)
                             .object_fit(ObjectFit::Fill),
                     )
+                })
+                .when_some(self.render_inline_ocr_overlay(bounds, cx.theme()), |this, layer| {
+                    this.child(layer)
                 })
                 .when(!collecting && !composed, |this| {
                     this.children(resize_handles(bounds, ring, cx.theme().background))

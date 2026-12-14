@@ -50,6 +50,12 @@ impl Render for ImageEditorView {
             CursorStyle::ClosedHand
         } else if self.pan_mode || self.space_panning {
             CursorStyle::OpenHand
+        } else if self.ocr.is_active() {
+            if self.ocr.hovered_block().is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::Arrow
+            }
         } else if let Some(drag) = self.crop_drag {
             drag.handle.cursor()
         } else {
@@ -85,7 +91,13 @@ impl Render for ImageEditorView {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.copy_result(cx)))
+            .on_action(cx.listener(|this, _: &CopyResult, _, cx| {
+                if this.ocr.is_active() {
+                    this.copy_inline_ocr_text(cx);
+                } else {
+                    this.copy_result(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SaveResult, _, cx| this.save_result(cx)))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 this.annotations.undo();
@@ -96,7 +108,9 @@ impl Render for ImageEditorView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelEditor, window, cx| {
-                if this.annotations.is_typing() || this.annotations.is_drawing_multi_arrow() {
+                if this.ocr.is_active() {
+                    this.exit_inline_ocr(cx);
+                } else if this.annotations.is_typing() || this.annotations.is_drawing_multi_arrow() {
                     this.annotations.cancel_draft();
                     cx.notify();
                 } else {
@@ -377,7 +391,11 @@ impl Render for ImageEditorView {
                                                 this.child(self.render_crop_overlay(
                                                     disp_w, disp_h, cropped, &theme, cx,
                                                 ))
-                                            }),
+                                            })
+                                            .when_some(
+                                                self.render_inline_ocr_overlay(&theme),
+                                                |this, layer| this.child(layer),
+                                            ),
                                     ),
                             ),
                     )
@@ -392,6 +410,9 @@ impl Render for ImageEditorView {
                             ))
                         },
                     )
+                    .when_some(self.render_inline_ocr_bar(&theme, cx), |this, bar| {
+                        this.child(bar)
+                    })
                     .child(self.render_zoom_hud(size_badge, zoom_pct, fit_w_zoom, &theme, cx)),
             )
             .when_some(self.toast.as_ref(), |this, (msg, _)| {
