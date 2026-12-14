@@ -24,7 +24,7 @@
 //! - No per-line confidence is exposed; [`TextBlock::confidence`] stays `None`.
 //! - Images larger than `OcrEngine::MaxImageDimension` are rejected.
 //! - If the WinRT engine cannot be created, [`crate::engine_with`] falls back
-//!   to `ocrs`.
+//!   to RapidOCRLite.
 
 #[cfg(windows)]
 use anyhow::Context as _;
@@ -35,7 +35,16 @@ use crate::{OcrEngine, RgbaImage, TextBlock};
 /// Pixel-space OCR lines, independent of WinRT, so fixtures run on any host.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mapping {
+    use std::borrow::Cow;
+
+    use image::{Rgba, imageops};
+
     use crate::{RgbaImage, TextBlock, TextBounds};
+
+    /// `Windows.Media.Ocr` often returns empty results when either edge is
+    /// smaller than ~40–50 px (common for single-line text captures).
+    pub const MIN_OCR_EDGE: u32 = 64;
+    const SMALL_IMAGE_PAD: u32 = 16;
 
     #[derive(Clone, Debug)]
     pub struct MappedWord {
@@ -50,6 +59,125 @@ mod mapping {
     pub struct MappedLine {
         pub text: String,
         pub words: Vec<MappedWord>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PreparedTransform {
+        pub scale: f32,
+        pub pad_x: u32,
+        pub pad_y: u32,
+    }
+
+    impl PreparedTransform {
+        pub const IDENTITY: Self = Self {
+            scale: 1.0,
+            pad_x: 0,
+            pad_y: 0,
+        };
+
+        pub fn unmap_bounds(self, bounds: TextBounds) -> TextBounds {
+            if self == Self::IDENTITY {
+                return bounds;
+            }
+            let x = ((bounds.x - self.pad_x as f32) / self.scale).max(0.0);
+            let y = ((bounds.y - self.pad_y as f32) / self.scale).max(0.0);
+            TextBounds::new(x, y, bounds.width / self.scale, bounds.height / self.scale)
+        }
+    }
+
+    /// Upscale and pad tiny captures (such as a single 21 px line) so
+    /// `Windows.Media.Ocr` has enough pixel height and margin to detect lines.
+    /// Normal-sized images are borrowed directly without copying.
+    pub fn prepare_image<'a>(
+        image: &'a RgbaImage,
+        max_edge: u32,
+    ) -> (Cow<'a, RgbaImage>, PreparedTransform) {
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 || (width >= MIN_OCR_EDGE && height >= MIN_OCR_EDGE) {
+            return (Cow::Borrowed(image), PreparedTransform::IDENTITY);
+        }
+
+        let limit = if max_edge == 0 { u32::MAX } else { max_edge };
+        let scale: u32 = if width.saturating_mul(2) <= limit && height.saturating_mul(2) <= limit {
+            2
+        } else {
+            1
+        };
+
+        let scaled_w = width * scale;
+        let scaled_h = height * scale;
+        let scaled: Cow<'a, RgbaImage> = if scale > 1 {
+            Cow::Owned(imageops::resize(
+                image,
+                scaled_w,
+                scaled_h,
+                imageops::FilterType::CatmullRom,
+            ))
+        } else {
+            Cow::Borrowed(image)
+        };
+
+        let max_pad_x = limit.saturating_sub(scaled_w) / 2;
+        let max_pad_y = limit.saturating_sub(scaled_h) / 2;
+        let pad_x = MIN_OCR_EDGE
+            .saturating_sub(scaled_w)
+            .div_ceil(2)
+            .max(SMALL_IMAGE_PAD)
+            .min(max_pad_x);
+        let pad_y = MIN_OCR_EDGE
+            .saturating_sub(scaled_h)
+            .div_ceil(2)
+            .max(SMALL_IMAGE_PAD)
+            .min(max_pad_y);
+
+        if pad_x == 0 && pad_y == 0 {
+            return (
+                scaled,
+                PreparedTransform {
+                    scale: scale as f32,
+                    pad_x: 0,
+                    pad_y: 0,
+                },
+            );
+        }
+
+        let bg = border_fill_color(image);
+        let mut canvas = RgbaImage::from_pixel(scaled_w + pad_x * 2, scaled_h + pad_y * 2, bg);
+        imageops::replace(&mut canvas, scaled.as_ref(), pad_x as i64, pad_y as i64);
+
+        (
+            Cow::Owned(canvas),
+            PreparedTransform {
+                scale: scale as f32,
+                pad_x,
+                pad_y,
+            },
+        )
+    }
+
+    fn border_fill_color(image: &RgbaImage) -> Rgba<u8> {
+        let (w, h) = image.dimensions();
+        let last_x = w - 1;
+        let last_y = h - 1;
+        let samples = [
+            (0, 0),
+            (last_x, 0),
+            (0, last_y),
+            (last_x, last_y),
+            (w / 2, 0),
+            (w / 2, last_y),
+            (0, h / 2),
+            (last_x, h / 2),
+        ];
+        let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+        for (x, y) in samples {
+            let p = image.get_pixel(x, y);
+            r += p[0] as u32;
+            g += p[1] as u32;
+            b += p[2] as u32;
+        }
+        let n = samples.len() as u32;
+        Rgba([(r / n) as u8, (g / n) as u8, (b / n) as u8, 255])
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,13 +262,23 @@ mod mapping {
     pub fn text_blocks_from_mapped_lines(
         lines: impl IntoIterator<Item = MappedLine>,
     ) -> Vec<TextBlock> {
+        text_blocks_from_mapped_lines_with_transform(lines, PreparedTransform::IDENTITY)
+    }
+
+    pub fn text_blocks_from_mapped_lines_with_transform(
+        lines: impl IntoIterator<Item = MappedLine>,
+        transform: PreparedTransform,
+    ) -> Vec<TextBlock> {
         lines
             .into_iter()
-            .filter_map(text_block_from_mapped_line)
+            .filter_map(|line| text_block_from_mapped_line(line, transform))
             .collect()
     }
 
-    fn text_block_from_mapped_line(line: MappedLine) -> Option<TextBlock> {
+    fn text_block_from_mapped_line(
+        line: MappedLine,
+        transform: PreparedTransform,
+    ) -> Option<TextBlock> {
         let mut text = line.text;
         if text.trim().is_empty() {
             text = line
@@ -171,7 +309,12 @@ mod mapping {
             bottom = bottom.max(word.y + word.height);
         }
         let bounds = if any_box {
-            TextBounds::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+            transform.unmap_bounds(TextBounds::new(
+                left,
+                top,
+                (right - left).max(0.0),
+                (bottom - top).max(0.0),
+            ))
         } else {
             TextBounds::default()
         };
@@ -291,8 +434,24 @@ fn recognize_with_engine(
     engine: &windows::Media::Ocr::OcrEngine,
     image: &RgbaImage,
 ) -> Result<Vec<TextBlock>> {
+    use windows::Media::Ocr::OcrEngine as MediaOcrEngine;
+
     ensure_winrt();
-    let bitmap = software_bitmap(image)?;
+    let max_edge = MediaOcrEngine::MaxImageDimension().unwrap_or(0);
+    let (prepared, transform) = mapping::prepare_image(image, max_edge);
+    if transform != mapping::PreparedTransform::IDENTITY {
+        log::debug!(
+            "Windows.Media.Ocr padded small image {}x{} -> {}x{} (scale={}, pad={}x{})",
+            image.width(),
+            image.height(),
+            prepared.width(),
+            prepared.height(),
+            transform.scale,
+            transform.pad_x,
+            transform.pad_y,
+        );
+    }
+    let bitmap = software_bitmap(prepared.as_ref(), max_edge)?;
     // `windows` 0.62 dropped the blocking `IAsyncOperation::get`; the operation
     // is `IntoFuture`, and the completion handler only wakes this thread.
     use std::future::IntoFuture;
@@ -309,7 +468,9 @@ fn recognize_with_engine(
     for line in lines {
         mapped.push(mapped_line_from_ocr_line(&line)?);
     }
-    Ok(mapping::text_blocks_from_mapped_lines(mapped))
+    Ok(mapping::text_blocks_from_mapped_lines_with_transform(
+        mapped, transform,
+    ))
 }
 
 #[cfg(windows)]
@@ -342,9 +503,11 @@ fn mapped_line_from_ocr_line(line: &windows::Media::Ocr::OcrLine) -> Result<mapp
 }
 
 #[cfg(windows)]
-fn software_bitmap(image: &RgbaImage) -> Result<windows::Graphics::Imaging::SoftwareBitmap> {
+fn software_bitmap(
+    image: &RgbaImage,
+    max_edge: u32,
+) -> Result<windows::Graphics::Imaging::SoftwareBitmap> {
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine as MediaOcrEngine;
     use windows::Security::Cryptography::CryptographicBuffer;
 
     let width = image.width();
@@ -356,7 +519,6 @@ fn software_bitmap(image: &RgbaImage) -> Result<windows::Graphics::Imaging::Soft
         i32::try_from(width).with_context(|| format!("OCR image width {width} is too large"))?;
     let height_i =
         i32::try_from(height).with_context(|| format!("OCR image height {height} is too large"))?;
-    let max_edge = MediaOcrEngine::MaxImageDimension().unwrap_or(0);
     if max_edge > 0 && (width > max_edge || height > max_edge) {
         bail!(
             "Windows.Media.Ocr accepts at most {max_edge} px per edge; the image is {width}x{height}"
@@ -510,6 +672,51 @@ mod tests {
     fn rgba_to_bgra_swaps_channels() {
         let image = RgbaImage::from_raw(1, 1, vec![1, 2, 3, 4]).expect("1×1 RGBA");
         assert_eq!(rgba_to_bgra(&image), vec![3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn prepare_image_upscales_and_pads_tiny_single_line_strip() {
+        let image = RgbaImage::from_pixel(243, 21, image::Rgba([240, 240, 240, 255]));
+        let (prepared, transform) = mapping::prepare_image(&image, 4096);
+        assert_eq!(transform.scale, 2.0);
+        assert!(prepared.width() >= mapping::MIN_OCR_EDGE);
+        assert!(prepared.height() >= mapping::MIN_OCR_EDGE);
+        assert_eq!(prepared.width(), 243 * 2 + transform.pad_x * 2);
+        assert_eq!(prepared.height(), 21 * 2 + transform.pad_y * 2);
+        assert_eq!(*prepared.get_pixel(0, 0), image::Rgba([240, 240, 240, 255]));
+
+        let blocks = mapping::text_blocks_from_mapped_lines_with_transform(
+            vec![MappedLine {
+                text: "Single line".into(),
+                words: vec![MappedWord {
+                    text: "Single".into(),
+                    x: transform.pad_x as f32 + 20.0,
+                    y: transform.pad_y as f32 + 4.0,
+                    width: 80.0,
+                    height: 24.0,
+                }],
+            }],
+            transform,
+        );
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].bounds, TextBounds::new(10.0, 2.0, 40.0, 12.0));
+    }
+
+    #[test]
+    fn prepare_image_borrows_normal_images_without_copy() {
+        let image = RgbaImage::from_pixel(300, 120, image::Rgba([10, 20, 30, 255]));
+        let (prepared, transform) = mapping::prepare_image(&image, 4096);
+        assert!(matches!(prepared, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(transform, mapping::PreparedTransform::IDENTITY);
+    }
+
+    #[test]
+    fn prepare_image_respects_max_edge_limit() {
+        let image = RgbaImage::from_pixel(2500, 21, image::Rgba([0, 0, 0, 255]));
+        let (prepared, transform) = mapping::prepare_image(&image, 4096);
+        assert_eq!(transform.scale, 1.0);
+        assert!(prepared.width() <= 4096);
+        assert!(prepared.height() >= mapping::MIN_OCR_EDGE);
     }
 
     #[test]

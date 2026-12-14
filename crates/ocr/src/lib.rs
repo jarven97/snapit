@@ -2,21 +2,24 @@
 //!
 //! [`OcrEngine`] is the backend seam. [`default_engine`] picks the best backend
 //! available on this platform: Apple Vision on macOS, Windows.Media.Ocr on
-//! Windows, otherwise `ocrs` with models from [`models_dir`].
-
-use std::path::PathBuf;
+//! Windows, falling back to RapidOCRLite with local PP-OCRv6 models.
 
 use anyhow::Result;
 pub use image::RgbaImage;
 
-#[cfg(feature = "ocrs")]
-mod ocrs_engine;
+mod merge;
+mod rapidocr;
+mod rapidocr_models;
 #[cfg(target_os = "macos")]
 mod vision;
 mod windows_ocr;
 
-#[cfg(feature = "ocrs")]
-pub use ocrs_engine::OcrsEngine;
+pub use merge::{blocks_to_text, join_text_slices};
+pub use rapidocr::{RapidOcrEngine, RapidOcrModels, rapidocr_models_dir};
+pub use rapidocr_models::{
+    RapidOcrFileSpec, RapidOcrManifest, RapidOcrModelStatus, expected_rapidocr_manifest,
+    rapidocr_model_status, verify_rapidocr_dir_sha256, version_is_at_least,
+};
 #[cfg(target_os = "macos")]
 pub use vision::VisionEngine;
 pub use windows_ocr::WindowsOcrEngine;
@@ -78,14 +81,7 @@ pub trait OcrEngine: Send + Sync {
     }
 }
 
-/// Join blocks into plain text, one line per block.
-pub fn blocks_to_text(blocks: &[TextBlock]) -> String {
-    blocks
-        .iter()
-        .map(|block| block.text.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+
 
 const TALL_OCR_THRESHOLD: u32 = 4096;
 const STRIP_HEIGHT: u32 = 3600;
@@ -256,37 +252,59 @@ fn is_seam_duplicate(existing: &TextBlock, candidate: &TextBlock, start: f32, en
     }
 }
 
-/// Where the `ocrs` backend looks for `text-detection.rten` and
-/// `text-recognition.rten`: `$SNAPIT_OCR_MODELS`, then `models/` next to the
-/// executable, then `~/.snapit/models`.
-pub fn models_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SNAPIT_OCR_MODELS") {
-        return PathBuf::from(dir);
+/// Preferred OCR backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OcrBackend {
+    /// Pick the best backend available on this platform (Apple Vision on macOS,
+    /// Windows.Media.Ocr on Windows, falling back to RapidOCRLite).
+    #[default]
+    Auto,
+    /// Platform-native OCR (Apple Vision on macOS, Windows.Media.Ocr on Windows).
+    System,
+    /// RapidOCRLite PP-OCRv6 native C++ engine (CJK + Latin, local ONNX models).
+    RapidOcr,
+}
+
+impl OcrBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::System => "system",
+            Self::RapidOcr => "rapidocr",
+        }
     }
-    let beside_exe = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("models")));
-    if let Some(dir) = beside_exe.filter(|dir| dir.is_dir()) {
-        return dir;
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "system" | "vision" | "windows" | "windows_ocr" | "windows.media.ocr" => {
+                Some(Self::System)
+            }
+            "rapidocr" | "rapidocrlite" | "ppocr" => Some(Self::RapidOcr),
+            _ => None,
+        }
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    home.map(PathBuf::from)
-        .unwrap_or_default()
-        .join(".snapit")
-        .join("models")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OcrOptions {
+    /// Preferred backend; defaults to [`OcrBackend::Auto`].
+    pub backend: OcrBackend,
     /// BCP-47 tags in priority order; empty picks the backend default.
-    /// Apple Vision and Windows.Media.Ocr honour it; `ocrs` only reads Latin
-    /// script. Windows.Media.Ocr uses a single recognizer language (first
-    /// supported tag, otherwise the user-profile languages).
+    /// Apple Vision and Windows.Media.Ocr honour it; RapidOCRLite uses its
+    /// multilingual PP-OCRv6 dictionary. Windows.Media.Ocr uses a single
+    /// recognizer language (first supported tag, otherwise user-profile).
     pub languages: Vec<String>,
 }
 
 impl OcrOptions {
+    pub fn with_backend(mut self, backend: OcrBackend) -> Self {
+        self.backend = backend;
+        self
+    }
+
     pub fn with_languages(mut self, languages: Vec<String>) -> Self {
         self.languages = languages;
         self
@@ -300,30 +318,49 @@ pub fn default_engine() -> Result<Box<dyn OcrEngine>> {
 
 /// The preferred engine for this platform.
 pub fn engine_with(options: &OcrOptions) -> Result<Box<dyn OcrEngine>> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Box::new(VisionEngine::with_languages(
-            options.languages.clone(),
-        )))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        #[cfg(windows)]
-        match WindowsOcrEngine::with_languages(options.languages.clone()) {
-            Ok(engine) => return Ok(Box::new(engine)),
-            Err(err) => {
-                log::warn!("Windows.Media.Ocr unavailable ({err}); falling back to ocrs");
+    match options.backend {
+        OcrBackend::RapidOcr => Ok(Box::new(RapidOcrEngine::from_default_dir()?)),
+        OcrBackend::System => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(Box::new(VisionEngine::with_languages(
+                    options.languages.clone(),
+                )))
+            }
+            #[cfg(windows)]
+            {
+                Ok(Box::new(WindowsOcrEngine::with_languages(
+                    options.languages.clone(),
+                )?))
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                let _ = options;
+                anyhow::bail!("no native system OCR backend is available on this platform")
             }
         }
-        #[cfg(not(windows))]
-        let _ = options;
-        #[cfg(feature = "ocrs")]
-        {
-            Ok(Box::new(OcrsEngine::from_dir(models_dir())?))
-        }
-        #[cfg(not(feature = "ocrs"))]
-        {
-            anyhow::bail!("no OCR backend available; enable the `ocrs` feature")
+        OcrBackend::Auto => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(Box::new(VisionEngine::with_languages(
+                    options.languages.clone(),
+                )))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                #[cfg(windows)]
+                match WindowsOcrEngine::with_languages(options.languages.clone()) {
+                    Ok(engine) => return Ok(Box::new(engine)),
+                    Err(err) => {
+                        log::warn!(
+                            "Windows.Media.Ocr unavailable ({err:#}); falling back to RapidOCRLite"
+                        );
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = options;
+                Ok(Box::new(RapidOcrEngine::from_default_dir()?))
+            }
         }
     }
 }
@@ -608,5 +645,17 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.to_string().contains("recognition failed"));
+    }
+
+    #[test]
+    fn ocr_backend_parse_handles_aliases_and_unknown_values() {
+        assert_eq!(OcrBackend::parse("auto"), Some(OcrBackend::Auto));
+        assert_eq!(OcrBackend::parse(" system "), Some(OcrBackend::System));
+        assert_eq!(OcrBackend::parse("Vision"), Some(OcrBackend::System));
+        assert_eq!(OcrBackend::parse("windows"), Some(OcrBackend::System));
+        assert_eq!(OcrBackend::parse("rapidocr"), Some(OcrBackend::RapidOcr));
+        assert_eq!(OcrBackend::parse("RapidOCRLite"), Some(OcrBackend::RapidOcr));
+        assert_eq!(OcrBackend::parse("OCRS"), None);
+        assert_eq!(OcrBackend::parse("tesseract"), None);
     }
 }

@@ -509,3 +509,22 @@ fn arrow_path_toggle_alternates_between_curve_and_polyline() {
     assert_eq!(ArrowPath::Curve.toggle(), ArrowPath::Polyline);
     assert_eq!(ArrowPath::Polyline.toggle(), ArrowPath::Curve);
 }
+
+#[test]
+fn ocr_engine_defaults_round_trips_and_sanitizes() {
+    assert_eq!(OcrConfig::default().engine, "auto");
+    let legacy = Config::from_toml("[ocr]\nlanguage = \"zh-Hans\"\n").unwrap();
+    assert_eq!(legacy.ocr.engine, "auto");
+    assert_eq!(legacy.ocr.language, "zh-Hans");
+
+    for engine in ["auto", "system", "rapidocr"] {
+        let mut config = Config::default();
+        config.ocr.engine = engine.into();
+        let written = config.to_toml().unwrap();
+        let reopened = Config::from_toml(&written).unwrap();
+        assert_eq!(reopened.ocr.engine, engine);
+    }
+
+    let invalid = Config::from_toml("[ocr]\nengine = \"tesseract\"\n").unwrap();
+    assert_eq!(invalid.ocr.engine, "auto");
+}
