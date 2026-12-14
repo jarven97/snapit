@@ -32,8 +32,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Install pinned Rust toolchain
         shell: bash
@@ -52,11 +50,6 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
-      # vendor/xcap is excluded from the root workspace and intentionally ignores
-      # its library Cargo.lock, so resolve it independently in this clean checkout.
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
       - name: Clippy
         run: cargo clippy --no-deps --locked --workspace --all-targets -- -D warnings
 
@@ -65,8 +58,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Validate shell syntax
         run: |

@@ -1,3 +1,0 @@
-[submodule "vendor/xcap"]
-	path = vendor/xcap
-	url = https://github.com/jarven97/xcap.git

@@ -1,13 +1,10 @@
 //! Live region capture and hardware-paced video recording streams.
 
-use std::{
-    sync::mpsc::{Receiver, RecvTimeoutError},
-    time::Duration,
-};
+use std::{sync::mpsc::RecvTimeoutError, time::Duration};
 
 use anyhow::{Result, anyhow};
 use image::RgbaImage;
-use xcap::{DynamicRange, FrameBufferPool, HdrImage, Monitor, OutputSize};
+use xcap::{DynamicRange, FrameBufferPool, FrameReceiver, HdrImage, Monitor, OutputSize};
 
 use crate::Region;
 
@@ -60,7 +57,7 @@ pub enum LiveFrameWait {
 /// when the caller also has to notice a stop request.
 pub struct LiveRecorder {
     recorder: xcap::VideoRecorder,
-    frames: Receiver<xcap::Frame>,
+    frames: FrameReceiver,
 }
 
 impl LiveRecorder {
@@ -120,7 +117,6 @@ impl LiveRecorder {
     ) -> Result<Self> {
         let (monitor, region) = resolve_region(monitor_id, region)?;
         let mut options = xcap::VideoRecorderOptions::default()
-            .fps(fps)
             .region(xcap::CaptureRegion {
                 x: region.x as u32,
                 y: region.y as u32,
@@ -133,13 +129,20 @@ impl LiveRecorder {
             .excludes_own_windows(true)
             .output_size(output_size)
             .dynamic_range(dynamic_range);
+        if fps > 0 {
+            options = options.fps(fps);
+        }
         if let Some(capacity) = channel_capacity {
             options = options.channel_capacity(capacity);
         }
         if let Some(pool) = buffer_pool {
             options = options.buffer_pool(pool);
         }
-        let (recorder, frames) = monitor.video_recorder_with_options(options)?;
+        let (recorder, frames) = if fps == 0 {
+            monitor.video_recorder_with_native_fps(options)?
+        } else {
+            monitor.video_recorder_with_options(options)?
+        };
         recorder.start()?;
         Ok(Self { recorder, frames })
     }

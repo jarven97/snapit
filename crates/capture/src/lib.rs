@@ -567,10 +567,12 @@ impl MonitorCapture {
     #[cfg(target_os = "macos")]
     fn from_hdr_capture(capture: xcap::HdrCapture) -> Self {
         log_hdr_frame(&capture.hdr, capture.has_highlights);
+        let (width, height) = capture.rgba.dimensions();
+        let bgra = RgbaImage::from_raw(width, height, capture.bgra);
         Self {
             image: Some(capture.rgba),
             hdr: capture.has_highlights.then_some(capture.hdr),
-            bgra: Some(capture.bgra),
+            bgra,
         }
     }
 }

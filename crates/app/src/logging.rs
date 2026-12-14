@@ -4,7 +4,7 @@
 //! vanish for real users. This module registers the single global `log::Log`
 //! implementation and fans every record out to **both** stderr and a rotating
 //! file under [`AppDirs::log_file`]. Because it hooks the `log` facade, logs
-//! from every crate — including the vendored `xcap` — land in the file without
+//! from every crate — including `xcap` — land in the file without
 //! those crates needing to depend on anything new.
 //!
 //! # Correlation IDs
