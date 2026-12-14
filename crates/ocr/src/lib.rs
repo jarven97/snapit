@@ -8,6 +8,7 @@ use anyhow::Result;
 pub use image::RgbaImage;
 
 mod merge;
+mod qr;
 mod rapidocr;
 mod rapidocr_models;
 #[cfg(target_os = "macos")]
@@ -15,6 +16,7 @@ mod vision;
 mod windows_ocr;
 
 pub use merge::{blocks_to_text, join_text_slices};
+pub use qr::{QrCode, detect_qr, detect_qr_rows};
 pub use rapidocr::{RapidOcrEngine, RapidOcrModels, rapidocr_models_dir};
 pub use rapidocr_models::{
     RapidOcrFileSpec, RapidOcrManifest, RapidOcrModelStatus, expected_rapidocr_manifest,
@@ -192,7 +194,7 @@ fn intersects_vertical_span(bounds: TextBounds, start: f32, end: f32) -> bool {
     bounds.height > 0.0 && bounds.y < end && bounds.y + bounds.height > start
 }
 
-fn overlap_ratio(a_start: f32, a_size: f32, b_start: f32, b_size: f32) -> f32 {
+pub(crate) fn overlap_ratio(a_start: f32, a_size: f32, b_start: f32, b_size: f32) -> f32 {
     if a_size <= 0.0 || b_size <= 0.0 {
         return 0.0;
     }
