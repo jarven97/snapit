@@ -222,6 +222,8 @@ impl Default for RecordingConfig {
 #[serde(default)]
 #[non_exhaustive]
 pub struct OcrConfig {
+    /// `auto`, `system`, or `rapidocr`.
+    pub engine: String,
     /// `auto` or a BCP-47 tag such as `zh-Hans` / `en-US`.
     pub language: String,
 }
@@ -229,6 +231,7 @@ pub struct OcrConfig {
 impl Default for OcrConfig {
     fn default() -> Self {
         Self {
+            engine: "auto".into(),
             language: "auto".into(),
         }
     }
@@ -376,6 +379,12 @@ impl Config {
         if !matches!(self.general.language.as_str(), "auto" | "zh-CN" | "en") {
             self.general.language = GeneralConfig::default().language;
         }
+        let ocr_engine = self.ocr.engine.trim().to_ascii_lowercase();
+        self.ocr.engine = if matches!(ocr_engine.as_str(), "auto" | "system" | "rapidocr") {
+            ocr_engine
+        } else {
+            OcrConfig::default().engine
+        };
         if self.ocr.language.trim().is_empty() {
             self.ocr.language = OcrConfig::default().language;
         }
