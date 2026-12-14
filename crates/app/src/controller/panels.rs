@@ -178,94 +178,80 @@ impl Controller {
 
     /// Focus Settings directly on `page`, opening it if needed.
     pub fn open_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        let live: Vec<_> = cx
-            .windows()
-            .iter()
-            .map(|window| window.window_id())
-            .collect();
-        let slot = &mut self.panels[Panel::Settings as usize];
-        if slot
-            .handle
-            .is_some_and(|handle| !live.contains(&handle.window_id()))
-        {
-            slot.handle = None;
-            self.settings_view = None;
-        }
-        if let Some(handle) = slot.handle.take()
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            slot.handle = Some(handle);
-            self.pending_restore_app = None;
-            if let Some(view) = self.settings_view.as_ref().and_then(WeakEntity::upgrade) {
-                view.update(cx, |view, cx| view.select_page(page, cx));
-            }
-            #[cfg(target_os = "macos")]
-            crate::overlay::activate_app_single_window();
-            #[cfg(not(target_os = "macos"))]
-            cx.activate(true);
-            cx.notify();
-            return;
-        }
         self.pending_settings_page = Some(page);
         self.open_panel(Panel::Settings, cx);
     }
 
     /// Focus `panel`'s window, opening it if needed.
     pub fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        // Trust the live window list, not the slot: a window that was closed a
-        // moment ago can still leave its handle behind, and "reactivating" it
-        // would silently drop the open request (no panel, no refresh).
-        let live: Vec<_> = cx
-            .windows()
-            .iter()
-            .map(|window| window.window_id())
-            .collect();
         let slot = &mut self.panels[panel as usize];
-        if slot
-            .handle
-            .is_some_and(|handle| !live.contains(&handle.window_id()))
-        {
-            slot.handle = None;
-            if panel == Panel::Settings {
-                self.settings_view = None;
-            }
-        }
-        if let Some(handle) = slot.handle.take()
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            slot.handle = Some(handle);
-            self.pending_restore_app = None;
-            #[cfg(target_os = "macos")]
-            crate::overlay::activate_app_single_window();
-            #[cfg(not(target_os = "macos"))]
-            cx.activate(true);
-            // The panel keeps the previous run's content; tell its view the
-            // controller changed so a repeated capture refreshes in place
-            // instead of waiting for the next result to land.
-            cx.notify();
-            return;
-        }
         if slot.pending {
             return;
         }
         slot.pending = true;
         let controller = cx.entity();
         let display_id = self.last_display_id;
-        let initial_settings_page = (panel == Panel::Settings)
-            .then(|| self.pending_settings_page.take())
-            .flatten()
-            .unwrap_or_default();
-        // `open_window` renders immediately and the views read the controller,
-        // so it must run after this update has released the controller.
+        // Defer both the live-window check and window creation: if a panel
+        // triggers `open_panel` from its own window (for example UpdateView's
+        // "Check again" button or a menu action while the panel is key), GPUI
+        // has temporarily taken that window out of `App::windows` while its
+        // event handler runs, so inspecting `cx.windows()` synchronously would
+        // misread it as closed and open a duplicate window.
         cx.defer(move |cx| {
-            let opened =
-                open_panel_window(panel, controller.clone(), display_id, initial_settings_page, cx)
-                    .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
-                    .ok();
+            let (existing, settings_page, settings_view) = controller.update(cx, |this, cx| {
+                let live: Vec<_> = cx
+                    .windows()
+                    .iter()
+                    .map(|window| window.window_id())
+                    .collect();
+                let slot = &mut this.panels[panel as usize];
+                if slot
+                    .handle
+                    .is_some_and(|handle| !live.contains(&handle.window_id()))
+                {
+                    slot.handle = None;
+                    if panel == Panel::Settings {
+                        this.settings_view = None;
+                    }
+                }
+                let settings_page = (panel == Panel::Settings)
+                    .then(|| this.pending_settings_page.take())
+                    .flatten();
+                let settings_view = (panel == Panel::Settings)
+                    .then(|| this.settings_view.clone())
+                    .flatten();
+                (slot.handle, settings_page, settings_view)
+            });
+            if let Some(handle) = existing
+                && handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok()
+            {
+                if let (Some(page), Some(view)) =
+                    (settings_page, settings_view.and_then(|v| v.upgrade()))
+                {
+                    view.update(cx, |view, cx| view.select_page(page, cx));
+                }
+                controller.update(cx, |this, cx| {
+                    this.panels[panel as usize].pending = false;
+                    this.pending_restore_app = None;
+                    cx.notify();
+                });
+                #[cfg(target_os = "macos")]
+                crate::overlay::activate_app_single_window();
+                #[cfg(not(target_os = "macos"))]
+                cx.activate(true);
+                return;
+            }
+            let opened = open_panel_window(
+                panel,
+                controller.clone(),
+                display_id,
+                settings_page.unwrap_or_default(),
+                cx,
+            )
+            .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
+            .ok();
             controller.update(cx, |this, cx| {
                 this.pending_restore_app = None;
                 let slot = &mut this.panels[panel as usize];
