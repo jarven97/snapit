@@ -58,6 +58,7 @@ mod scroll_annotate;
 mod tests;
 
 const RECORDING_TICK: Duration = Duration::from_millis(250);
+const RECORDING_CLICK_TICK: Duration = Duration::from_millis(16);
 const SCROLL_TICK: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +110,9 @@ struct ActiveRecording {
     start: Option<RecorderStart>,
     bar: Option<AnyWindowHandle>,
     /// The recorded display's overlay, kept on screen as the region highlight.
-    frame: Option<AnyWindowHandle>,
+    frame: Option<OverlayWindow>,
+    /// Whether the live overlay should animate click effects during recording.
+    live_click_effects: bool,
     /// The recorder has produced its first live frame and is capturing.
     started: bool,
     /// Kept here so the bar can name the container while the encoder owns the
@@ -584,5 +587,74 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     }
     std::fs::remove_file(from).with_context(|| format!("failed to remove {}", from.display()))?;
     Ok(())
+}
+
+fn discard_stale_recorder(recorder: Result<Recorder>, path: PathBuf) {
+    match recorder {
+        Ok(recorder) => {
+            if let Err(err) = std::thread::Builder::new()
+                .name("snapit-stale-recorder".into())
+                .spawn(move || {
+                    if let Err(err) = recorder.discard() {
+                        log::warn!("failed to discard stale recorder: {err:#}");
+                    }
+                })
+            {
+                log::warn!("failed to start stale-recorder cleanup: {err:#}");
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// History kind for a finished recording, so GIFs and videos can sit side by
+/// side in the list.
+fn entry_kind(format: RecordFormat) -> EntryKind {
+    match format {
+        RecordFormat::Gif => EntryKind::Gif,
+        RecordFormat::Apng => EntryKind::Apng,
+        RecordFormat::Mp4 => EntryKind::Mp4,
+    }
+}
+
+/// Where a recording is written while it runs, and the name it takes once the
+/// encoder finishes. The `.part` file already sits in the final directory, so
+/// publishing it is a rename instead of a copy out of the temp directory. A
+/// save directory that cannot be written falls back to the temp directory.
+static NEXT_RECORDING_FILE: AtomicU64 = AtomicU64::new(0);
+
+fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
+    let extension = format.extension();
+    let serial = NEXT_RECORDING_FILE.fetch_add(1, Ordering::Relaxed) + 1;
+    let millis = chrono::Local::now().format("%Y-%m-%d %H.%M.%S%.3f");
+    let name = format!(
+        "SnapIt {millis}-{}-{serial}.{extension}",
+        std::process::id()
+    );
+    let paths_in = |dir: PathBuf| {
+        let dest = dir.join(&name);
+        (dest.with_extension(format!("{extension}.part")), dest)
+    };
+    let (part, dest) = paths_in(save_dir(cx));
+    // AVAssetWriter refuses to open an existing file, so probe writability
+    // with a throwaway sibling instead of the recording path itself.
+    let probe = part.with_extension("probe");
+    let writable = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    std::fs::remove_file(&probe).ok();
+    if writable {
+        (part, dest)
+    } else {
+        log::warn!(
+            "cannot record into {}; using the temporary directory",
+            part.display()
+        );
+        paths_in(std::env::temp_dir())
+    }
 }
 

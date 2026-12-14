@@ -387,6 +387,7 @@ fn dropping_a_recorder_signals_capture_to_exit() {
         stop,
         paused: Arc::new(PauseClock::default()),
         frames: Arc::new(AtomicUsize::new(0)),
+        live_clicks: Arc::new(Mutex::new(Vec::new())),
         started: Instant::now(),
         max_duration: Duration::ZERO,
         output: dir.join("unused.gif"),

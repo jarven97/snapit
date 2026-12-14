@@ -22,13 +22,24 @@ impl ClickEffect {
         self,
         progress: f64,
         scale: f64,
+        visit: impl FnMut(u32, u32, [u8; 3], f64),
+    ) {
+        self.visit_centered(CLICK_PREVIEW_SIZE, progress, scale, visit);
+    }
+
+    /// Draw the click effect centered inside a `size × size` square canvas.
+    pub fn visit_centered(
+        self,
+        size: u32,
+        progress: f64,
+        scale: f64,
         mut visit: impl FnMut(u32, u32, [u8; 3], f64),
     ) {
-        let center = f64::from(CLICK_PREVIEW_SIZE) / 2.0;
+        let center = f64::from(size) / 2.0;
         visit_click_effect(
             ClickCanvas {
-                width: CLICK_PREVIEW_SIZE,
-                height: CLICK_PREVIEW_SIZE,
+                width: size,
+                height: size,
                 center_x: center,
                 center_y: center,
             },

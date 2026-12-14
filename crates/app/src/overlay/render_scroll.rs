@@ -79,6 +79,8 @@ impl OverlayView {
                 Bounds::new(Default::default(), window.viewport_size()),
                 window.scale_factor(),
                 false,
+                None,
+                &[],
                 cx,
             );
         };
@@ -91,6 +93,8 @@ impl OverlayView {
                 Bounds::new(Default::default(), window.viewport_size()),
                 window.scale_factor(),
                 false,
+                None,
+                &[],
                 cx,
             );
         };
@@ -504,7 +508,7 @@ impl OverlayView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_right_mouse_up))
-            .child(recording_frame(selection, viewport, scale, false, cx))
+            .child(recording_frame(selection, viewport, scale, false, None, &[], cx))
             .child(
                 div()
                     .absolute()

@@ -137,6 +137,30 @@ impl OverlayView {
             .collect()
     }
 
+    pub fn set_live_warning(&mut self, warning: bool, cx: &mut Context<Self>) {
+        if self.live_warning != warning {
+            self.live_warning = warning;
+            cx.notify();
+        }
+    }
+
+    pub fn set_recording_click_effect(
+        &mut self,
+        effect: Option<ClickEffect>,
+        cx: &mut Context<Self>,
+    ) {
+        self.recording_click_effect = effect;
+        self.recording_clicks.clear();
+        cx.notify();
+    }
+
+    pub fn set_recording_clicks(&mut self, clicks: Vec<ActiveClick>, cx: &mut Context<Self>) {
+        if clicks.is_empty() && self.recording_clicks.is_empty() {
+            return;
+        }
+        self.recording_clicks = clicks;
+        cx.notify();
+    }
 }
 
 /// Dim-mask color from the configured opacity (0-100). A plain black with the
@@ -356,6 +380,8 @@ pub(super) fn recording_frame(
     viewport: Bounds<Pixels>,
     scale: f32,
     warning: bool,
+    click_effect: Option<ClickEffect>,
+    clicks: &[ActiveClick],
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -364,6 +390,9 @@ pub(super) fn recording_frame(
     } else {
         theme.primary
     };
+    let live_clicks = click_effect
+        .filter(|_| !clicks.is_empty())
+        .map(|effect| (effect, clicks.to_vec()));
     div()
         .size_full()
         .children(
@@ -381,6 +410,64 @@ pub(super) fn recording_frame(
                 }),
         )
         .children(selection_outline(selection, scale, outline))
+        .when_some(live_clicks, |this, (effect, clicks)| {
+            this.child(recording_click_layer(selection, effect, clicks))
+        })
+        .into_any_element()
+}
+
+/// Paints active click animations clipped to the recorded selection so the live
+/// on-screen feedback matches what the recorder composites into the output.
+fn recording_click_layer(
+    selection: Bounds<Pixels>,
+    effect: ClickEffect,
+    clicks: Vec<ActiveClick>,
+) -> AnyElement {
+    const LIVE_CLICK_CANVAS: u32 = 96;
+    let half = LIVE_CLICK_CANVAS as f32 / 2.0;
+    div()
+        .absolute()
+        .left(selection.origin.x)
+        .top(selection.origin.y)
+        .w(selection.size.width)
+        .h(selection.size.height)
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    for click in &clicks {
+                        let center_x =
+                            bounds.origin.x + px(click.x_ratio * bounds.size.width.as_f32());
+                        let center_y =
+                            bounds.origin.y + px(click.y_ratio * bounds.size.height.as_f32());
+                        let origin_x = center_x - px(half);
+                        let origin_y = center_y - px(half);
+                        effect.visit_centered(
+                            LIVE_CLICK_CANVAS,
+                            click.progress,
+                            1.0,
+                            |x, y, color, opacity| {
+                                let paint = Hsla {
+                                    a: opacity as f32,
+                                    ..Hsla::from(rgb((u32::from(color[0]) << 16)
+                                        | (u32::from(color[1]) << 8)
+                                        | u32::from(color[2])))
+                                };
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(origin_x + px(x as f32), origin_y + px(y as f32)),
+                                        size(px(1.15), px(1.15)),
+                                    ),
+                                    paint,
+                                ));
+                            },
+                        );
+                    }
+                },
+            )
+            .size_full(),
+        )
         .into_any_element()
 }
 

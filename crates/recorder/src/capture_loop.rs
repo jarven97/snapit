@@ -110,6 +110,7 @@ pub(crate) struct CaptureJob {
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) paused: Arc<PauseClock>,
     pub(crate) frames: Arc<AtomicUsize>,
+    pub(crate) live_clicks: pointer::LiveClicks,
 }
 
 #[derive(Default)]
@@ -210,6 +211,7 @@ pub(crate) fn capture_loop(
         stop,
         paused,
         frames,
+        live_clicks,
     } = job;
     let configured_click_effects = options.click_effects;
     options.click_effects = options.click_effects_enabled();
@@ -262,6 +264,7 @@ pub(crate) fn capture_loop(
         options.captures_cursor,
         options.click_effects,
         options.click_effect,
+        live_clicks,
     );
     // The encoder's size is fixed when it is created, so it is opened on the
     // first frame the platform recorder actually delivers.

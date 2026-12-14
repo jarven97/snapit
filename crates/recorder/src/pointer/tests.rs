@@ -27,6 +27,30 @@ fn click_positions_map_from_global_monitor_units_to_physical_pixels() {
         click_center(1_920, 100, region, (1_935, 145), 200, 100),
         (10.0, 50.0)
     );
+    assert_eq!(click_ratio(1_920, 100, region, (1_935, 145)), (0.05, 0.5));
+}
+
+#[test]
+fn live_clicks_snapshot_computes_progress_and_prunes_expired_entries() {
+    let now = Instant::now();
+    let live: LiveClicks = Arc::new(Mutex::new(vec![
+        LiveClick {
+            x_ratio: 0.25,
+            y_ratio: 0.75,
+            started: now - Duration::from_millis(225),
+        },
+        LiveClick {
+            x_ratio: 0.5,
+            y_ratio: 0.5,
+            started: now - CLICK_DURATION,
+        },
+    ]));
+    let active = snapshot_live_clicks(&live, now);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].x_ratio, 0.25);
+    assert_eq!(active[0].y_ratio, 0.75);
+    assert!((active[0].progress - 0.5).abs() < 1e-6);
+    assert_eq!(live.lock().unwrap().len(), 1);
 }
 
 #[cfg(target_os = "macos")]
@@ -151,7 +175,14 @@ fn windows_timeout_redraws_use_the_latest_clean_frame() {
         return;
     };
     let region = Region::new(0.0, 0.0, 8.0, 8.0);
-    let mut state = PointerState::new(monitor.id, region, true, true, ClickEffect::Dot);
+    let mut state = PointerState::new(
+        monitor.id,
+        region,
+        true,
+        true,
+        ClickEffect::Dot,
+        Arc::new(Mutex::new(Vec::new())),
+    );
     // No pointer redraw is needed yet: the incoming allocation is returned
     // directly, but its clean pixels are retained for later timeouts.
     state.cursor_dirty = false;

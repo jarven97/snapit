@@ -31,7 +31,7 @@ use crate::session::{
 };
 use crate::settings::AppSettings;
 use snapit_capture::RgbaImage;
-use snapit_recorder::RecordFormat;
+use snapit_recorder::{ActiveClick, ClickEffect, RecordFormat};
 use snapit_store::{
     AnnotationTool, ToolbarItem, WatermarkPreset, WatermarkTarget,
 };
@@ -287,6 +287,8 @@ pub struct OverlayView {
     /// The overlay has become the recording indicator: only this outline is
     /// drawn, everything else (frozen frame, mask, toolbar) stays off screen.
     recording: Option<Bounds<Pixels>>,
+    recording_click_effect: Option<ClickEffect>,
+    recording_clicks: Vec<ActiveClick>,
     scroll_annotation: Option<WeakEntity<Controller>>,
     scroll_pause_render: Option<(u64, Arc<RenderImage>)>,
     _scroll_subscription: Option<Subscription>,
@@ -471,6 +473,8 @@ impl OverlayView {
             watermark_preview: RefCell::new(None),
             toast: None,
             recording: None,
+            recording_click_effect: None,
+            recording_clicks: Vec::new(),
             scroll_annotation: None,
             scroll_pause_render: None,
             _scroll_subscription: None,
@@ -589,6 +593,8 @@ impl OverlayView {
         cx: &mut Context<Self>,
     ) {
         self.recording = Some(selection);
+        self.recording_click_effect = None;
+        self.recording_clicks.clear();
         self.live_warning = false;
         self.style_open = false;
         self.toast = None;
@@ -659,13 +665,6 @@ impl OverlayView {
         macos_window::set_window_level(window, RECORDING_OUTLINE_WINDOW_LEVEL);
         crate::recording_bar::make_recording_window(window);
         cx.notify();
-    }
-
-    pub fn set_live_warning(&mut self, warning: bool, cx: &mut Context<Self>) {
-        if self.live_warning != warning {
-            self.live_warning = warning;
-            cx.notify();
-        }
     }
 
     pub(super) fn request(&mut self, command: SessionCommand, cx: &mut Context<Self>) {

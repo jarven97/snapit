@@ -13,6 +13,8 @@ impl Render for OverlayView {
                 viewport,
                 window.scale_factor(),
                 self.live_warning,
+                self.recording_click_effect,
+                &self.recording_clicks,
                 cx,
             );
         }
