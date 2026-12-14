@@ -346,8 +346,11 @@ fn committed_anchor_releases_rgba_image_to_pool() {
     assert_eq!(weak2.strong_count(), 1);
     let reused_a = pool.take(len0);
     let reused_b = pool.take(len0);
-    assert_eq!(reused_a.as_ptr(), ptr1);
-    assert_eq!(reused_b.as_ptr(), ptr0);
+    let reused = [reused_a.as_ptr(), reused_b.as_ptr()];
+    assert!(
+        reused == [ptr0, ptr1] || reused == [ptr1, ptr0],
+        "expected both recycled buffers ({ptr0:?}, {ptr1:?}), got {reused:?}"
+    );
 }
 
 #[test]

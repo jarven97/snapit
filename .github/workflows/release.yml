@@ -47,7 +47,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       - name: Tag matches Cargo.toml
         id: version
@@ -71,7 +70,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       - name: Install pinned Rust toolchain
         shell: bash
@@ -89,9 +87,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace
-
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
       - name: Clippy
         run: cargo clippy --no-deps --locked --workspace --all-targets -- -D warnings
@@ -190,7 +185,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       - name: Install pinned Rust toolchain and target
         run: |
@@ -237,7 +231,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       - name: Install pinned Rust toolchain
         shell: bash
@@ -255,9 +248,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace
-
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
       - name: Clippy
         run: cargo clippy --no-deps --locked --workspace --all-targets -- -D warnings
@@ -287,7 +277,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       - name: Install pinned Rust toolchain and target
         run: |
@@ -340,7 +329,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-          submodules: recursive
 
       # Keep build artifacts out of the checked-out `assets/` directory: that
       # directory holds the app icons, and `files: assets/*` would publish them

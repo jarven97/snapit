@@ -9,8 +9,6 @@ members = [
     "crates/app",
 ]
 default-members = ["crates/app"]
-# Vendored fork, edited for SnapIt's recording needs; kept out of the workspace.
-exclude = ["vendor/xcap"]
 
 [workspace.package]
 version = "0.0.6-beta.5"
@@ -37,7 +35,7 @@ serde_json = "1"
 sha2 = "0.11"
 log = "0.4"
 rqrr = { version = "0.10", default-features = false }
-xcap = { path = "vendor/xcap" }
+xcap = "0.10.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # The same major as `image`'s PNG codec, so the HDR writer shares its version.
 png = "0.18"
