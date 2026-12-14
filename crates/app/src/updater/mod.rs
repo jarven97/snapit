@@ -45,6 +45,7 @@ mod download;
 use download::*;
 mod source;
 pub use source::{is_configured, repo_url};
+pub(crate) use source::repo;
 use source::*;
 
 // -- errors --------------------------------------------------------------------
@@ -103,7 +104,7 @@ fn error_text(err: &anyhow::Error) -> String {
 const USER_AGENT: &str = concat!("SnapIt/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(target_os = "windows")]
-fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = Command::new(program);
@@ -114,7 +115,7 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 /// HTTP(S) GET through the curl that ships with macOS and Windows 10+, which
 /// keeps a TLS stack out of the binary.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod http;
+pub(crate) mod http;
 
 
 // -- state ---------------------------------------------------------------------

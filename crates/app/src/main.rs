@@ -29,6 +29,7 @@ mod i18n;
 mod image_editor;
 mod instance;
 mod logging;
+mod ocr_models;
 mod ocr_view;
 mod overlay;
 mod permission_view;
@@ -195,6 +196,7 @@ fn main() {
         let controller = Controller::init(cx);
         events::listen(incoming, cx);
         updater::init(cx);
+        ocr_models::init(cx);
         hotkey::init(cx, !background);
         tray::init(cx);
         autostart::sync_on_launch(cx);
