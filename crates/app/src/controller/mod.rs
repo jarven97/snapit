@@ -50,7 +50,7 @@ use crate::update_view::UpdateView;
 
 mod capture;
 mod export;
-pub(crate) use export::InlineOcrResult;
+pub(crate) use export::{InlineOcrResult, OcrFailure, OcrOutput, qr_payloads_text};
 mod panels;
 mod recording;
 mod scroll;
@@ -84,12 +84,15 @@ pub enum OcrState {
         render: Option<Arc<RenderImage>>,
         blocks: Vec<snapit_ocr::TextBlock>,
         text: SharedString,
+        qr_codes: Vec<snapit_ocr::QrCode>,
         engine: &'static str,
     },
     Failed {
         image: Option<Arc<RgbaImage>>,
         render: Option<Arc<RenderImage>>,
         error: SharedString,
+        recovery: Option<crate::ocr_models::RapidOcrRecovery>,
+        qr_codes: Vec<snapit_ocr::QrCode>,
     },
 }
 

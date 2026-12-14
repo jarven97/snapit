@@ -50,7 +50,8 @@ gpui_kit::assets::icon_assets!(
         AlignCenterHorizontal,
         AlignHorizontalSpaceBetween,
         AlignVerticalSpaceBetween,
-        Hand
+        Hand,
+        Link
     ]
 );
 

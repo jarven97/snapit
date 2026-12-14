@@ -7,6 +7,8 @@
 //!   `Cmd|Ctrl+C` copy, `Cmd|Ctrl+A` select all, and a compact bottom-left
 //!   floating OCR bar.
 
+use std::rc::Rc;
+
 use gpui_kit::component::{
     Disableable as _, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
@@ -20,7 +22,10 @@ use gpui_kit::{
 
 use crate::capture_toolbar;
 use crate::controller::Controller;
+use crate::ocr_models::{self, RapidOcrRecovery};
+use crate::ocr_view::geometry::ViewRect;
 use crate::ocr_view::inline::{SCAN_TICK, render_inline_ocr_layer};
+use crate::ocr_view::qr::{QrActionFn, confirm_open_qr_url, render_qr_hover_pill};
 
 use super::ImageEditorView;
 
@@ -75,11 +80,17 @@ impl ImageEditorView {
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = ocr_task.await;
             this.update(cx, |this, cx| {
-                let empty = matches!(&result, Ok((blocks, text, _)) if blocks.is_empty() && text.is_empty());
-                let err_msg = result.as_ref().err().cloned();
+                let empty = matches!(
+                    &result,
+                    Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
+                );
+                let err_toast = result.as_ref().err().map(|err| match err.recovery {
+                    Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
+                    None => format!("{}: {}", t!("ocr.failed"), err.message),
+                });
                 if this.ocr.finish(generation, img_w, img_h, result) {
-                    if let Some(err) = err_msg {
-                        this.show_toast(format!("{}: {err}", t!("ocr.failed")), cx);
+                    if let Some(msg) = err_toast {
+                        this.show_toast(msg, cx);
                     } else if empty {
                         this.show_toast(t!("ocr.empty").to_string(), cx);
                     }
@@ -170,6 +181,9 @@ impl ImageEditorView {
         let ly = (position.y - bounds.origin.y).as_f32() - ry;
         let inside = lx >= 0.0 && ly >= 0.0 && lx <= rw && ly <= rh;
         if !pressed && !inside && !self.ocr.is_dragging_marquee() {
+            if self.ocr.clear_hover() {
+                cx.notify();
+            }
             return false;
         }
         if self.ocr.pointer_move(lx, ly, rw, rh, pressed) {
@@ -206,9 +220,44 @@ impl ImageEditorView {
         false
     }
 
-    pub(super) fn render_inline_ocr_overlay(&self, theme: &Theme) -> Option<Div> {
+    pub(super) fn render_inline_ocr_overlay(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let (x, y, w, h) = self.ocr_crop_disp_rect()?;
-        let layer = render_inline_ocr_layer(&self.ocr, w, h, theme)?;
+        let layer = render_inline_ocr_layer(&self.ocr, w, h, theme);
+        let qr_pill = (!self.ocr.is_dragging_marquee())
+            .then(|| self.ocr.hovered_qr_code())
+            .flatten()
+            .map(|(qr_ix, qr, img_w, img_h)| {
+                let target = ViewRect { x: 0.0, y: 0.0, w, h };
+                let view = cx.entity();
+                let on_copy: QrActionFn = Rc::new(move |payload, _, cx| {
+                    view.update(cx, |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(payload));
+                        this.show_toast(t!("qr.copied").to_string(), cx);
+                    });
+                });
+                let on_open_url: QrActionFn = Rc::new(|url, window, cx| {
+                    confirm_open_qr_url(url, None, window, cx);
+                });
+                render_qr_hover_pill(
+                    qr,
+                    qr_ix,
+                    img_w,
+                    img_h,
+                    target,
+                    "ed-qr",
+                    on_copy,
+                    on_open_url,
+                    theme,
+                )
+            });
+
+        if layer.is_none() && qr_pill.is_none() {
+            return None;
+        }
         Some(
             div()
                 .absolute()
@@ -217,7 +266,8 @@ impl ImageEditorView {
                 .w(px(w))
                 .h(px(h))
                 .overflow_hidden()
-                .child(layer),
+                .when_some(layer, |this, layer| this.child(layer))
+                .when_some(qr_pill, |this, pill| this.child(pill)),
         )
     }
 
@@ -232,13 +282,20 @@ impl ImageEditorView {
         let total = self.ocr.block_count();
         let selected = self.ocr.selected_count();
         let has_text = self.ocr.has_text();
+        let qr_count = self.ocr.qr_count();
 
         let status_label = if self.ocr.is_failed() {
             t!("ocr.failed").to_string()
-        } else if total == 0 {
+        } else if total == 0 && qr_count == 0 {
             t!("ocr.empty").to_string()
+        } else if total == 0 && qr_count == 1 {
+            t!("qr.found_one").to_string()
+        } else if total == 0 && qr_count > 1 {
+            t!("qr.found_many", count = qr_count).to_string()
         } else if selected > 0 {
             t!("ocr.blocks_selected", selected = selected, total = total).to_string()
+        } else if qr_count > 0 {
+            t!("ocr.blocks_and_qr_count", count = total, qr = qr_count).to_string()
         } else {
             t!("ocr.blocks_count", count = total).to_string()
         };
@@ -305,6 +362,31 @@ impl ImageEditorView {
                                                 }
                                             })),
                                     )
+                                })
+                                .when(self.ocr.is_failed(), |this| {
+                                    this.when_some(self.ocr.failure_recovery(), |this, recovery| {
+                                        this.child(
+                                            Button::new("ed-ocr-recovery")
+                                                .outline()
+                                                .xsmall()
+                                                .label(recovery.action_label())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if recovery == RapidOcrRecovery::SwitchOnly {
+                                                        ocr_models::switch_to_rapidocr(cx);
+                                                        this.show_toast(
+                                                            t!("ocr.recovery.switched").to_string(),
+                                                            cx,
+                                                        );
+                                                        this.exit_inline_ocr(cx);
+                                                        this.toggle_inline_ocr(cx);
+                                                    } else {
+                                                        ocr_models::start_recovery_in_settings(
+                                                            recovery, cx,
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                    })
                                 })
                                 .child(
                                     Button::new("ed-ocr-exit")

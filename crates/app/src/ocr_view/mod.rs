@@ -7,8 +7,10 @@
 //! - Provides a toggleable plain-text drawer for editing/partial copy, plus an
 //!   in-window crop mode to re-run OCR on any sub-region.
 
+mod canvas;
 pub mod geometry;
 pub mod inline;
+pub mod qr;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -23,22 +25,23 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle,
+    AnyElement, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle,
     FocusOutEvent, Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, StyledImage as _, Subscription, Window, canvas, div,
-    hsla, img, prelude::FluentBuilder as _, px, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Render, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use snapit_ocr::TextBlock;
 
 use crate::appearance;
-use crate::controller::{Controller, OcrState};
+use crate::controller::{Controller, OcrState, qr_payloads_text};
+use crate::ocr_models::{self, RapidOcrRecovery};
 
 use geometry::{
-    ViewRect, block_to_viewport, fit_image_rect, hit_test_block, intersecting_blocks,
+    ViewRect, fit_image_rect, hit_test_block, intersecting_blocks,
     selected_blocks_text, viewport_rect_to_crop,
 };
 use inline::SCAN_TICK;
+use qr::{hit_test_qr, render_recovery_banner};
 
 #[derive(Clone, Copy, Debug)]
 enum DragMode {
@@ -54,6 +57,7 @@ pub struct OcrView {
     selected_blocks: BTreeSet<usize>,
     last_clicked_block: Option<usize>,
     hovered_block: Option<usize>,
+    hovered_qr: Option<usize>,
     show_text_panel: bool,
     crop_mode: bool,
     crop_rect: Option<ViewRect>,
@@ -96,6 +100,7 @@ impl OcrView {
             selected_blocks: BTreeSet::new(),
             last_clicked_block: None,
             hovered_block: None,
+            hovered_qr: None,
             show_text_panel: false,
             crop_mode: false,
             crop_rect: None,
@@ -118,7 +123,13 @@ impl OcrView {
         let (revision, is_running, text) = {
             let controller = self.controller.read(cx);
             let text = match controller.ocr() {
-                OcrState::Done { text, .. } => text.clone(),
+                OcrState::Done { text, qr_codes, .. } => {
+                    if text.is_empty() && !qr_codes.is_empty() {
+                        qr_payloads_text(qr_codes).into()
+                    } else {
+                        text.clone()
+                    }
+                }
                 _ => SharedString::default(),
             };
             (controller.ocr_revision(), matches!(controller.ocr(), OcrState::Running { .. }), text)
@@ -136,6 +147,7 @@ impl OcrView {
         self.selected_blocks.clear();
         self.last_clicked_block = None;
         self.hovered_block = None;
+        self.hovered_qr = None;
         self.crop_mode = false;
         self.crop_rect = None;
         self.drag = None;
@@ -173,9 +185,13 @@ impl OcrView {
 
     fn sync_textarea_for_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text: SharedString = match self.controller.read(cx).ocr() {
-            OcrState::Done { blocks, text, .. } => {
+            OcrState::Done { blocks, text, qr_codes, .. } => {
                 if self.selected_blocks.is_empty() {
-                    text.clone()
+                    if text.is_empty() && !qr_codes.is_empty() {
+                        qr_payloads_text(qr_codes).into()
+                    } else {
+                        text.clone()
+                    }
                 } else {
                     selected_blocks_text(blocks, &self.selected_blocks).into()
                 }
@@ -188,15 +204,17 @@ impl OcrView {
 
     fn copy_current_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = match self.controller.read(cx).ocr() {
-            OcrState::Done { blocks, text, .. } => {
+            OcrState::Done { blocks, text, qr_codes, .. } => {
                 if !self.selected_blocks.is_empty() {
                     selected_blocks_text(blocks, &self.selected_blocks)
                 } else {
                     let edited = self.ocr_text.read(cx).value();
                     if !edited.is_empty() {
                         edited.to_string()
-                    } else {
+                    } else if !text.is_empty() {
                         text.to_string()
+                    } else {
+                        qr_payloads_text(qr_codes)
                     }
                 }
             }
@@ -378,14 +396,46 @@ impl OcrView {
         }
 
         let (img_opt, fitted) = self.current_image_and_fitted(cx);
-        let hovered = if let Some(image) = img_opt
-            && let OcrState::Done { blocks, .. } = self.controller.read(cx).ocr()
-        {
-            hit_test_block(lx, ly, blocks, image.width(), image.height(), fitted)
+        let (hovered_qr, hovered) = if let Some(image) = img_opt {
+            match self.controller.read(cx).ocr() {
+                OcrState::Done {
+                    blocks, qr_codes, ..
+                } => {
+                    let qr = hit_test_qr(
+                        lx,
+                        ly,
+                        qr_codes,
+                        image.width(),
+                        image.height(),
+                        fitted,
+                        self.hovered_qr,
+                    );
+                    let block = if qr.is_none() {
+                        hit_test_block(lx, ly, blocks, image.width(), image.height(), fitted)
+                    } else {
+                        None
+                    };
+                    (qr, block)
+                }
+                OcrState::Failed { qr_codes, .. } => {
+                    let qr = hit_test_qr(
+                        lx,
+                        ly,
+                        qr_codes,
+                        image.width(),
+                        image.height(),
+                        fitted,
+                        self.hovered_qr,
+                    );
+                    (qr, None)
+                }
+                _ => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
-        if self.hovered_block != hovered {
+        if self.hovered_qr != hovered_qr || self.hovered_block != hovered {
+            self.hovered_qr = hovered_qr;
             self.hovered_block = hovered;
             cx.notify();
         }
@@ -443,7 +493,10 @@ impl OcrView {
         );
         let is_running = matches!(state, OcrState::Running { .. });
         let is_done = matches!(state, OcrState::Done { .. });
-        let has_text = matches!(state, OcrState::Done { text, .. } if !text.is_empty());
+        let has_copyable = matches!(
+            state,
+            OcrState::Done { text, qr_codes, .. } if !text.is_empty() || !qr_codes.is_empty()
+        );
 
         let subtitle: Option<String> = match state {
             OcrState::Done { engine, .. } => Some(t!("ocr.result", engine = engine).to_string()),
@@ -491,6 +544,8 @@ impl OcrView {
                             this.crop_mode = true;
                             this.crop_rect = None;
                             this.drag = None;
+                            this.hovered_qr = None;
+                            this.hovered_block = None;
                             cx.notify();
                         })),
                 );
@@ -512,7 +567,7 @@ impl OcrView {
                             .small()
                             .icon(IconName::Copy)
                             .label(copy_label)
-                            .disabled(!has_text)
+                            .disabled(!has_copyable)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.copy_current_text(window, cx)
                             })),
@@ -551,201 +606,61 @@ impl OcrView {
             .into_any_element()
     }
 
-    fn render_scan_overlay(&self, fitted: ViewRect) -> AnyElement {
-        let elapsed = self.scan_started.map_or(0.0, |t| t.elapsed().as_secs_f32());
-        div()
-            .absolute()
-            .left(px(fitted.x))
-            .top(px(fitted.y))
-            .w(px(fitted.w))
-            .h(px(fitted.h))
-            .child(inline::render_scan_sweep(fitted.w, fitted.h, elapsed))
-            .into_any_element()
-    }
-
-    fn render_block_overlays(
-        &self,
-        blocks: &[TextBlock],
-        img_w: u32,
-        img_h: u32,
-        fitted: ViewRect,
-    ) -> AnyElement {
-        let mut layer = div().absolute().inset_0();
-        for (idx, block) in blocks.iter().enumerate() {
-            let rect = block_to_viewport(block.bounds, img_w, img_h, fitted);
-            let (fill, border) = if self.selected_blocks.contains(&idx) {
-                (hsla(0.59, 0.95, 0.55, 0.28), hsla(0.59, 0.95, 0.52, 0.95))
-            } else if self.hovered_block == Some(idx) {
-                (hsla(0.59, 0.90, 0.58, 0.16), hsla(0.59, 0.90, 0.55, 0.80))
-            } else {
-                (hsla(0.59, 0.85, 0.58, 0.08), hsla(0.59, 0.85, 0.55, 0.45))
-            };
-            layer = layer.child(
-                div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h))
-                    .bg(fill).border_1().border_color(border).rounded(px(2.0)),
-            );
-        }
-        if let Some(DragMode::Marquee { start_x, start_y, cur_x, cur_y }) = self.drag {
-            let m = ViewRect::from_points(start_x, start_y, cur_x, cur_y);
-            layer = layer.child(
-                div().absolute().left(px(m.x)).top(px(m.y)).w(px(m.w)).h(px(m.h))
-                    .bg(hsla(0.59, 0.95, 0.58, 0.16)).border_1().border_color(rgb(0x3B82F6)),
-            );
-        }
-        layer.into_any_element()
-    }
-
-    fn render_crop_overlay(&self, fitted: ViewRect) -> AnyElement {
-        let mask = hsla(0.0, 0.0, 0.0, 0.45);
-        let mut layer = div().absolute().inset_0();
-        if let Some(raw) = self.crop_rect {
-            let c = raw.clamp_to(fitted);
-            let bands = [
-                (fitted.x, fitted.y, fitted.w, (c.y - fitted.y).max(0.0)),
-                (fitted.x, c.bottom(), fitted.w, (fitted.bottom() - c.bottom()).max(0.0)),
-                (fitted.x, c.y, (c.x - fitted.x).max(0.0), c.h),
-                (c.right(), c.y, (fitted.right() - c.right()).max(0.0), c.h),
-            ];
-            for (x, y, w, h) in bands {
-                layer = layer.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(mask));
-            }
-            layer = layer.child(
-                div().absolute().left(px(c.x)).top(px(c.y)).w(px(c.w)).h(px(c.h))
-                    .border_2().border_color(rgb(0x38BDF8)),
-            );
-        } else {
-            layer = layer.child(
-                div().absolute().left(px(fitted.x)).top(px(fitted.y)).w(px(fitted.w)).h(px(fitted.h))
-                    .bg(hsla(0.0, 0.0, 0.0, 0.20)),
-            );
-        }
-        layer.into_any_element()
-    }
-
-    fn render_canvas(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let state = self.controller.read(cx).ocr().clone();
-        let (image_opt, render_opt) = match &state {
-            OcrState::Running { image, render }
-            | OcrState::Done { image, render, .. }
-            | OcrState::Failed { image, render, .. } => (image.clone(), render.clone()),
-            OcrState::Idle => (None, None),
-        };
-
-        let (Some(image), Some(render)) = (image_opt, render_opt) else {
-            return match &state {
-                OcrState::Failed { error, .. } => v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.danger)
-                            .child(t!("ocr.failed").to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(error.clone()),
-                    )
-                    .into_any_element(),
-                _ => div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("ocr.idle").to_string())
-                    .into_any_element(),
-            };
-        };
-
-        let bounds = self.canvas_bounds.get();
-        let fitted = fit_image_rect(
-            image.width(),
-            image.height(),
-            bounds.size.width.as_f32(),
-            bounds.size.height.as_f32(),
-        );
-        let bounds_cell = self.canvas_bounds.clone();
-        let measure_layer = canvas(
-            move |measured, _, _| {
-                bounds_cell.set(measured);
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-
-        let overlay: Option<AnyElement> = match &state {
-            OcrState::Running { .. } => Some(self.render_scan_overlay(fitted)),
-            OcrState::Done { blocks, .. } => {
-                if self.crop_mode {
-                    Some(self.render_crop_overlay(fitted))
-                } else {
-                    Some(self.render_block_overlays(blocks, image.width(), image.height(), fitted))
-                }
-            }
-            OcrState::Failed { .. } => self
-                .crop_mode
-                .then(|| self.render_crop_overlay(fitted)),
-            OcrState::Idle => None,
-        };
-
-        let cursor = if self.crop_mode {
-            CursorStyle::Crosshair
-        } else if self.hovered_block.is_some() {
-            CursorStyle::PointingHand
-        } else {
-            CursorStyle::Arrow
-        };
-
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
-            .cursor(cursor)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_canvas_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_canvas_mouse_up))
-            .child(measure_layer)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(fitted.x))
-                    .top(px(fitted.y))
-                    .w(px(fitted.w))
-                    .h(px(fitted.h))
-                    .child(img(render).size_full().object_fit(ObjectFit::Fill)),
-            )
-            .when_some(overlay, |el, overlay| el.child(overlay))
-            .into_any_element()
-    }
 }
 
 impl Render for OcrView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (failed_error, is_done, is_empty_done) = match self.controller.read(cx).ocr() {
-            OcrState::Failed { error, .. } => (Some(error.clone()), false, false),
-            OcrState::Done { text, .. } => (None, true, text.is_empty()),
-            _ => (None, false, false),
-        };
+        let (failed_error, failed_recovery, failed_image, is_done, has_text, qr_count) =
+            match self.controller.read(cx).ocr() {
+                OcrState::Failed {
+                    error,
+                    recovery,
+                    image,
+                    ..
+                } => (Some(error.clone()), *recovery, image.clone(), false, false, 0),
+                OcrState::Done { text, qr_codes, .. } => (
+                    None,
+                    None,
+                    None,
+                    true,
+                    !text.is_empty(),
+                    qr_codes.len(),
+                ),
+                _ => (None, None, None, false, false, 0),
+            };
+        let is_empty_done = is_done && !has_text && qr_count == 0;
+        let controller = self.controller.clone();
+        let recovery_banner = failed_recovery.map(|recovery| {
+            let controller = controller.clone();
+            let image = failed_image.clone();
+            render_recovery_banner(
+                recovery,
+                Rc::new(move |rec, _, cx| {
+                    if rec == RapidOcrRecovery::SwitchOnly {
+                        ocr_models::switch_to_rapidocr(cx);
+                        if let Some(img) = image.as_ref() {
+                            let crop = img.as_ref().clone();
+                            controller.update(cx, |ctrl, cx| ctrl.recognize_crop(crop, cx));
+                        } else {
+                            controller.update(cx, |ctrl, cx| {
+                                ctrl.open_settings_page(crate::settings_view::SettingsPage::Ocr, cx)
+                            });
+                        }
+                    } else {
+                        ocr_models::start_recovery_in_settings(rec, cx);
+                    }
+                }),
+                &theme,
+            )
+        });
 
         let footer_hint = if self.crop_mode {
             Some(t!("ocr.crop_hint").to_string())
-        } else if is_done && !is_empty_done {
+        } else if is_done && has_text {
             Some(t!("ocr.hint").to_string())
+        } else if is_done && qr_count > 0 {
+            Some(t!("qr.hover_hint").to_string())
         } else if is_empty_done {
             Some(t!("ocr.empty").to_string())
         } else {
@@ -777,6 +692,7 @@ impl Render for OcrView {
             .when_some(failed_error, |el, error| {
                 el.child(div().text_xs().text_color(theme.danger).child(error))
             })
+            .when_some(recovery_banner, |el, banner| el.child(banner))
             .child(body)
             .when_some(footer_hint, |el, hint| {
                 el.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
