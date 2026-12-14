@@ -40,7 +40,7 @@ pub(super) fn parse_repo(value: &str) -> Option<String> {
 
 /// The repository named at build time by `SNAPIT_UPDATE_REPO` or, failing
 /// that, by `repository` in Cargo.toml.
-pub(super) fn repo() -> Option<String> {
+pub(crate) fn repo() -> Option<String> {
     let configured = option_env!("SNAPIT_UPDATE_REPO").filter(|s| !s.trim().is_empty());
     parse_repo(configured.unwrap_or(env!("CARGO_PKG_REPOSITORY")))
 }

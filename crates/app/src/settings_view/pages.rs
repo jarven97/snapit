@@ -15,6 +15,7 @@ use crate::{
     history_store::{HistoryStore, format_bytes},
     hotkey::HotkeyAction,
     i18n,
+    ocr_models::{self, DownloadPhase},
     settings::AppSettings,
     updater,
 };
@@ -341,12 +342,49 @@ impl SettingsView {
     }
 
     pub(super) fn ocr_page(&self) -> SettingPage {
+        let mut engine_options: Vec<(SharedString, SharedString)> =
+            vec![("auto".into(), t!("settings.ocr_engine.auto").to_string().into())];
+        if cfg!(target_os = "macos") {
+            engine_options.push(("system".into(), t!("settings.ocr_engine.macos").to_string().into()));
+        } else if cfg!(target_os = "windows") {
+            engine_options.push(("system".into(), t!("settings.ocr_engine.windows").to_string().into()));
+        }
+        engine_options.push(("rapidocr".into(), t!("settings.ocr_engine.rapidocr").to_string().into()));
+        let engine_desc = if cfg!(target_os = "macos") {
+            t!("settings.ocr_engine.desc.macos").to_string()
+        } else if cfg!(target_os = "windows") {
+            t!("settings.ocr_engine.desc.windows").to_string()
+        } else {
+            t!("settings.ocr_engine.desc.other").to_string()
+        };
+        let language_desc = if cfg!(target_os = "macos") {
+            t!("settings.ocr.engine.macos").to_string()
+        } else if cfg!(target_os = "windows") {
+            t!("settings.ocr.engine.windows").to_string()
+        } else {
+            t!("settings.ocr.engine.rapidocr").to_string()
+        };
+
         SettingPage::new(t!("settings.page.ocr").to_string())
             .icon(Icon::new(LucideIcon::Languages))
             .group(
                 SettingGroup::new()
                     .title(t!("settings.group.recognize").to_string())
-                    .item(
+                    .items([
+                        SettingItem::new(
+                            t!("settings.ocr_engine").to_string(),
+                            SettingField::dropdown(
+                                engine_options,
+                                |cx: &App| AppSettings::get(cx).ocr.engine.clone().into(),
+                                |value: SharedString, cx: &mut App| {
+                                    AppSettings::update(cx, |config| {
+                                        config.ocr.engine = value.to_string()
+                                    })
+                                },
+                            )
+                            .default_value("auto"),
+                        )
+                        .description(engine_desc),
                         SettingItem::new(
                             t!("settings.ocr_language").to_string(),
                             SettingField::dropdown(
@@ -365,12 +403,219 @@ impl SettingsView {
                             )
                             .default_value("auto"),
                         )
-                        .description(if cfg!(target_os = "macos") {
-                            t!("settings.ocr.engine.macos").to_string()
-                        } else {
-                            t!("settings.ocr.engine.ocrs").to_string()
-                        }),
-                    ),
+                        .description(language_desc),
+                        SettingItem::new(
+                            t!("settings.ocr_models").to_string(),
+                            SettingField::render(|options, _, cx| {
+                                let size = options.size();
+                                let state = ocr_models::state(cx);
+                                match &state.phase {
+                                    DownloadPhase::Downloading { received, total, .. } => {
+                                        let done = format_bytes(
+                                            received.load(std::sync::atomic::Ordering::Relaxed),
+                                        );
+                                        let total = format_bytes(*total);
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(
+                                                        t!(
+                                                            "settings.ocr_models.downloading",
+                                                            done = done,
+                                                            total = total
+                                                        )
+                                                        .to_string(),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("cancel-rapidocr-models")
+                                                    .outline()
+                                                    .with_size(size)
+                                                    .label(t!("update.cancel").to_string())
+                                                    .on_click(|_, _, cx| {
+                                                        ocr_models::cancel_download(cx)
+                                                    }),
+                                            )
+                                    }
+                                    DownloadPhase::Failed(err) => h_flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .max_w(px(260.))
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(cx.theme().danger)
+                                                .child(err.clone()),
+                                        )
+                                        .child(
+                                            Button::new("retry-rapidocr-models")
+                                                .outline()
+                                                .with_size(size)
+                                                .label(t!("settings.ocr_models.retry").to_string())
+                                                .on_click(|_, _, cx| {
+                                                    ocr_models::start_download(cx)
+                                                }),
+                                        ),
+                                    DownloadPhase::Idle => {
+                                        let expected = snapit_ocr::expected_rapidocr_manifest();
+                                        let expected_size = format_bytes(expected.total_bytes());
+                                        match ocr_models::current_status() {
+                                            snapit_ocr::RapidOcrModelStatus::Ready {
+                                                version,
+                                                dir,
+                                            } => h_flex()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(
+                                                            t!(
+                                                                "settings.ocr_models.ready",
+                                                                version = version,
+                                                                size = expected_size
+                                                            )
+                                                            .to_string(),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Button::new("reveal-rapidocr-models")
+                                                        .outline()
+                                                        .with_size(size)
+                                                        .label(t!("settings.reveal").to_string())
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.reveal_path(&dir)
+                                                        }),
+                                                ),
+                                            snapit_ocr::RapidOcrModelStatus::UpdateAvailable {
+                                                installed_version,
+                                                latest_version,
+                                                ..
+                                            } => h_flex()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(
+                                                            t!(
+                                                                "settings.ocr_models.update",
+                                                                current = installed_version,
+                                                                latest = latest_version
+                                                            )
+                                                            .to_string(),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Button::new("update-rapidocr-models")
+                                                        .outline()
+                                                        .with_size(size)
+                                                        .label(
+                                                            t!("settings.ocr_models.update_btn")
+                                                                .to_string(),
+                                                        )
+                                                        .on_click(|_, _, cx| {
+                                                            ocr_models::start_download(cx)
+                                                        }),
+                                                ),
+                                            snapit_ocr::RapidOcrModelStatus::Incompatible { .. }
+                                            | snapit_ocr::RapidOcrModelStatus::Corrupted { .. } => {
+                                                h_flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(cx.theme().danger)
+                                                            .child(
+                                                                t!(
+                                                                    "settings.ocr_models.incompatible"
+                                                                )
+                                                                .to_string(),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        Button::new("redownload-rapidocr-models")
+                                                            .outline()
+                                                            .with_size(size)
+                                                            .label(
+                                                                t!(
+                                                                    "settings.ocr_models.redownload_btn"
+                                                                )
+                                                                .to_string(),
+                                                            )
+                                                            .on_click(|_, _, cx| {
+                                                                ocr_models::start_download(cx)
+                                                            }),
+                                                    )
+                                            }
+                                            snapit_ocr::RapidOcrModelStatus::Custom { dir } => {
+                                                h_flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            )
+                                                            .child(
+                                                                t!("settings.ocr_models.custom")
+                                                                    .to_string(),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        Button::new("reveal-rapidocr-custom")
+                                                            .outline()
+                                                            .with_size(size)
+                                                            .label(
+                                                                t!("settings.reveal").to_string(),
+                                                            )
+                                                            .on_click(move |_, _, cx| {
+                                                                cx.reveal_path(&dir)
+                                                            }),
+                                                    )
+                                            }
+                                            snapit_ocr::RapidOcrModelStatus::Missing { .. } => {
+                                                h_flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            )
+                                                            .child(
+                                                                t!(
+                                                                    "settings.ocr_models.missing",
+                                                                    size = expected_size
+                                                                )
+                                                                .to_string(),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        Button::new("download-rapidocr-models")
+                                                            .outline()
+                                                            .with_size(size)
+                                                            .label(
+                                                                t!(
+                                                                    "settings.ocr_models.download_btn"
+                                                                )
+                                                                .to_string(),
+                                                            )
+                                                            .on_click(|_, _, cx| {
+                                                                ocr_models::start_download(cx)
+                                                            }),
+                                                    )
+                                            }
+                                        }
+                                    }
+                                }
+                            }),
+                        )
+                        .description(t!("settings.ocr_models.desc").to_string()),
+                    ]),
             )
     }
 
