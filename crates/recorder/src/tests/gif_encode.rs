@@ -47,6 +47,104 @@ fn the_gif_palette_reserves_every_click_color() {
 }
 
 #[test]
+fn reserving_click_colors_preserves_pure_white_background() {
+    let mut frame = RgbaImage::from_pixel(64, 48, image::Rgba([255, 255, 255, 255]));
+    for y in 4..12 {
+        for x in 4..20 {
+            frame.put_pixel(x, y, image::Rgba([30, 34, 40, 255]));
+        }
+    }
+    let mut map = PaletteMap::train(&frame, 90);
+    for color in pointer::CLICK_PALETTE {
+        map.reserve_color(color);
+    }
+
+    let undithered = map.index(&[255, 255, 255, 255]) as usize;
+    assert_eq!(&map.palette[undithered * 3..undithered * 3 + 3], &[255, 255, 255]);
+
+    for y in 0..4 {
+        for x in 0..4 {
+            let index = map.index_at(&[255, 255, 255, 255], x, y) as usize;
+            let [r, g, b] = [
+                map.palette[index * 3],
+                map.palette[index * 3 + 1],
+                map.palette[index * 3 + 2],
+            ];
+            assert!(
+                r >= 250 && g >= 250 && b >= 250 && r.abs_diff(g) <= 1 && r.abs_diff(b) <= 1,
+                "white pixel at ({x}, {y}) drifted to [{r}, {g}, {b}]"
+            );
+        }
+    }
+
+    for color in pointer::CLICK_PALETTE {
+        for y in 0..4 {
+            for x in 0..4 {
+                let index = map.index_at(&[color[0], color[1], color[2], 255], x, y) as usize;
+                assert_eq!(&map.palette[index * 3..index * 3 + 3], &color);
+            }
+        }
+    }
+}
+
+#[test]
+fn gif_with_click_effects_keeps_white_frames_white() {
+    let dir = temp_dir("gif-white-click-effects");
+    let output = dir.join("out.gif");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&output)
+        .unwrap();
+    let (sender, receiver) = sync_channel(2);
+    let writer = thread::Builder::new()
+        .name("snapit-test-gif-white".into())
+        .spawn(move || encode_gif(receiver, file, 80, None, true, None, (0, 0)))
+        .unwrap();
+    let mut frame = RgbaImage::from_pixel(64, 48, image::Rgba([255, 255, 255, 255]));
+    for y in 0..8 {
+        for x in 0..16 {
+            frame.put_pixel(x, y, image::Rgba([24, 28, 36, 255]));
+        }
+    }
+    sender
+        .send(PendingFrame {
+            image: Arc::new(frame),
+            duration: Duration::from_millis(100),
+        })
+        .unwrap();
+    drop(sender);
+    writer.join().unwrap().unwrap();
+
+    let file = File::open(&output).unwrap();
+    let mut decode = gif::DecodeOptions::new();
+    decode.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = decode.read_info(file).unwrap();
+    let decoded = decoder.read_next_frame().unwrap().unwrap();
+    for y in 16..48usize {
+        for x in 0..64usize {
+            let at = (y * decoded.width as usize + x) * 4;
+            let [r, g, b, a] = [
+                decoded.buffer[at],
+                decoded.buffer[at + 1],
+                decoded.buffer[at + 2],
+                decoded.buffer[at + 3],
+            ];
+            assert!(
+                r >= 250
+                    && g >= 250
+                    && b >= 250
+                    && a == 255
+                    && r.abs_diff(g) <= 1
+                    && r.abs_diff(b) <= 1,
+                "white background pixel at ({x}, {y}) drifted to [{r}, {g}, {b}, {a}]"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_scene_change_requires_a_palette_refresh() {
     let dark = RgbaImage::from_pixel(96, 64, image::Rgba([12, 18, 24, 255]));
     let bright = RgbaImage::from_pixel(96, 64, image::Rgba([240, 200, 120, 255]));

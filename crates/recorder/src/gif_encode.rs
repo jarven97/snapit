@@ -36,8 +36,6 @@ pub(crate) const GIF_REFRESH_BAD_PIXEL_PERCENT: usize = 1;
 pub(crate) const GIF_REFRESH_BAD_PIXEL_ERROR: u64 = 2_500;
 /// Never retrain more often than this many frames, even on noisy content.
 pub(crate) const GIF_REFRESH_COOLDOWN: usize = 12;
-/// Covers the LUT bin center and the 4×4 dither offsets around a reserved color.
-pub(crate) const GIF_RESERVED_COLOR_ERROR: u64 = 832;
 /// Only encode a sub-rectangle when the changed area is below this share of the
 /// frame; a nearly full redraw is cheaper as one full frame.
 pub(crate) const GIF_PARTIAL_MAX_PERCENT: u64 = 70;
@@ -48,7 +46,6 @@ pub(crate) const GIF_PARTIAL_MAX_PERCENT: u64 = 70;
 /// cube: resolve a bin the first time a frame actually contains it, then every
 /// later pixel is one array read.
 pub(crate) struct PaletteMap {
-    pub(crate) quant: NeuQuant,
     pub(crate) palette: Vec<u8>,
     pub(crate) lut: Vec<u8>,
     pub(crate) resolved: Vec<u64>,
@@ -64,6 +61,17 @@ fn squared_rgb_distance(a: &[u8], b: &[u8]) -> u64 {
             (delta * delta) as u64
         })
         .sum()
+}
+
+fn nearest_palette_index(palette: &[u8], rgb: &[u8; 3]) -> u8 {
+    palette
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| squared_rgb_distance(entry.as_slice(), rgb))
+        .map(|(index, _)| index as u8)
+        .expect("NeuQuant always returns 256 colors")
 }
 
 impl PaletteMap {
@@ -82,7 +90,6 @@ impl PaletteMap {
         let quant = NeuQuant::new(samplefac, 256, &rgba);
         let palette = quant.color_map_rgb();
         Self {
-            quant,
             palette,
             lut: vec![0u8; GIF_LUT_SIZE],
             resolved: vec![0u64; GIF_LUT_SIZE / 64],
@@ -91,20 +98,30 @@ impl PaletteMap {
     }
 
     pub(crate) fn reserve_color(&mut self, color: [u8; 3]) {
-        if self.reserved.iter().any(|index| {
-            let at = *index as usize * 3;
-            self.palette[at..at + 3] == color
-        }) {
+        let entries = self.palette.as_chunks::<3>().0;
+        if let Some(index) = entries.iter().position(|entry| entry == &color) {
+            if !self.reserved.contains(&(index as u8)) {
+                self.reserved.push(index as u8);
+            }
             return;
         }
-        let (index, _) = self
-            .palette
-            .as_chunks::<3>()
-            .0
+        // Sacrifice the most redundant unreserved entry (the one closest to
+        // another palette entry) instead of overwriting the nearest colour to
+        // `color`, so distinct scene colours such as pure white are preserved.
+        let index = entries
             .iter()
             .enumerate()
             .filter(|(index, _)| !self.reserved.contains(&(*index as u8)))
-            .min_by_key(|(_, entry)| squared_rgb_distance(entry.as_slice(), &color))
+            .min_by_key(|(index, entry)| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| other != index)
+                    .map(|(_, other)| squared_rgb_distance(entry.as_slice(), other.as_slice()))
+                    .min()
+                    .unwrap_or(u64::MAX)
+            })
+            .map(|(index, _)| index)
             .expect("NeuQuant always returns 256 colors");
         self.palette[index * 3..index * 3 + 3].copy_from_slice(&color);
         self.reserved.push(index as u8);
@@ -139,23 +156,8 @@ impl PaletteMap {
                 (r * step + step / 2) as u8,
                 (g * step + step / 2) as u8,
                 (b * step + step / 2) as u8,
-                255,
             ];
-            let reserved = self
-                .reserved
-                .iter()
-                .copied()
-                .map(|index| {
-                    let at = index as usize * 3;
-                    (
-                        index,
-                        squared_rgb_distance(&center, &self.palette[at..at + 3]),
-                    )
-                })
-                .filter(|(_, error)| *error <= GIF_RESERVED_COLOR_ERROR)
-                .min_by_key(|(_, error)| *error)
-                .map(|(index, _)| index);
-            self.lut[bin] = reserved.unwrap_or_else(|| self.quant.index_of(&center) as u8);
+            self.lut[bin] = nearest_palette_index(&self.palette, &center);
             self.resolved[word] |= mask;
         }
         self.lut[bin]
