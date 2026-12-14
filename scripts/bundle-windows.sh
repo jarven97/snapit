@@ -369,6 +369,19 @@ trap cleanup EXIT
 mkdir -p "$TEMP_STAGE"
 cp "$BIN" "$TEMP_STAGE/SnapIt.exe"
 
+RAPIDOCR_TARGET="$TARGET"
+if [[ "$TARGET_EXPLICIT" -eq 0 ]]; then
+  case "$BIN" in
+    *aarch64-pc-windows-msvc*) RAPIDOCR_TARGET="aarch64-pc-windows-msvc" ;;
+  esac
+fi
+RAPIDOCR_DLL="$ROOT/vendor/rapidocrlite/$RAPIDOCR_TARGET/rapidocrlite.dll"
+STAGED_RAPIDOCR_DLL=""
+if [[ -f "$RAPIDOCR_DLL" ]]; then
+  cp "$RAPIDOCR_DLL" "$TEMP_STAGE/rapidocrlite.dll"
+  STAGED_RAPIDOCR_DLL="$STAGE/rapidocrlite.dll"
+fi
+
 # Publish the staged tree only after the copy succeeds, retaining the old tree
 # until the rename so a failed copy cannot destroy a previous bundle.
 if [[ -e "$STAGE" || -L "$STAGE" ]]; then
@@ -384,6 +397,9 @@ else
   exit 1
 fi
 echo "bundled $STAGE/SnapIt.exe"
+if [[ -n "$STAGED_RAPIDOCR_DLL" ]]; then
+  echo "bundled $STAGED_RAPIDOCR_DLL"
+fi
 
 MAKENSIS_BIN="$(find_makensis || true)"
 if [[ -z "$MAKENSIS_BIN" ]]; then
@@ -400,13 +416,18 @@ TEMP_SETUP="$SETUP_WORK/$(basename "$SETUP")"
 if is_windows_host; then
   export MSYS_NO_PATHCONV=1
 fi
-"$MAKENSIS_BIN" "$(makensis_flag V2)" \
-  "$(makensis_flag "DVERSION=$VERSION")" \
-  "$(makensis_flag "DVERSIONQUAD=$(version_quad "$VERSION")")" \
-  "$(makensis_flag "DBIN=$(native_path "$STAGE/SnapIt.exe")")" \
-  "$(makensis_flag "DICON=$(native_path "$ROOT/assets/snapit.ico")")" \
-  "$(makensis_flag "DOUT=$(native_path "$TEMP_SETUP")")" \
-  "$(native_path "$ROOT/scripts/windows/snapit.nsi")"
+NSIS_ARGS=(
+  "$(makensis_flag V2)"
+  "$(makensis_flag "DVERSION=$VERSION")"
+  "$(makensis_flag "DVERSIONQUAD=$(version_quad "$VERSION")")"
+  "$(makensis_flag "DBIN=$(native_path "$STAGE/SnapIt.exe")")"
+  "$(makensis_flag "DICON=$(native_path "$ROOT/assets/snapit.ico")")"
+  "$(makensis_flag "DOUT=$(native_path "$TEMP_SETUP")")"
+)
+if [[ -n "$STAGED_RAPIDOCR_DLL" ]]; then
+  NSIS_ARGS+=("$(makensis_flag "DRAPIDOCR_DLL=$(native_path "$STAGED_RAPIDOCR_DLL")")")
+fi
+"$MAKENSIS_BIN" "${NSIS_ARGS[@]}" "$(native_path "$ROOT/scripts/windows/snapit.nsi")"
 
 if [[ ! -s "$TEMP_SETUP" ]]; then
   echo "NSIS did not produce a non-empty installer: $TEMP_SETUP" >&2

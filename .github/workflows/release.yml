@@ -107,6 +107,7 @@ jobs:
           export PYTHONPYCACHEPREFIX="$fake_dir/pycache"
           python3 -m py_compile scripts/*.py
           python3 scripts/check-file-sizes.py
+          python3 scripts/package-rapidocr-models.py --verify-only
           python3 scripts/test-release-rollback.py
 
           cat > "$fake_dir/cargo" <<'EOF'
@@ -354,6 +355,9 @@ jobs:
           gh api "repos/${{ github.repository }}/releases/generate-notes" \
             -f tag_name="$TAG" --jq .body > notes.md
           cat notes.md
+
+      - name: Package RapidOCRLite models
+        run: python3 scripts/package-rapidocr-models.py --out dist
 
       - name: Write and verify latest.json and SHA256SUMS.txt
         run: |
