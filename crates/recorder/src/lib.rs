@@ -54,7 +54,7 @@ use snapit_capture::RasterLayer;
 mod tests;
 
 pub use options::{ClickEffect, ClickEffectGroup, RecordFormat, RecordOptions, RecordingSummary};
-pub use pointer::{CLICK_COLOR, CLICK_DURATION, CLICK_PALETTE};
+pub use pointer::{ActiveClick, CLICK_COLOR, CLICK_DURATION, CLICK_PALETTE};
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
@@ -156,6 +156,7 @@ pub struct Recorder {
     stop: Arc<AtomicBool>,
     paused: Arc<PauseClock>,
     frames: Arc<AtomicUsize>,
+    live_clicks: pointer::LiveClicks,
     started: Instant,
     max_duration: Duration,
     output: PathBuf,
@@ -206,6 +207,7 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(PauseClock::default());
         let frames = Arc::new(AtomicUsize::new(0));
+        let live_clicks: pointer::LiveClicks = Arc::new(Mutex::new(Vec::new()));
         // AVFoundation takes about a second to start delivering frames. Wait
         // for the first one so the UI timer and the saved clip share an origin
         // and the first second is not silently lost.
@@ -213,6 +215,7 @@ impl Recorder {
         let capture_thread = {
             let stop = stop.clone();
             let frames = frames.clone();
+            let live_clicks = live_clicks.clone();
             let job = CaptureJob {
                 monitor_id,
                 region,
@@ -221,6 +224,7 @@ impl Recorder {
                 stop,
                 paused: paused.clone(),
                 frames,
+                live_clicks,
             };
             thread::Builder::new()
                 .name("snapit-capture".into())
@@ -285,6 +289,7 @@ impl Recorder {
             stop,
             paused,
             frames,
+            live_clicks,
             started: media_origin,
             max_duration: options.max_duration,
             output,
@@ -325,6 +330,14 @@ impl Recorder {
     /// Number of distinct frames encoded so far.
     pub fn frame_count(&self) -> usize {
         self.frames.load(Ordering::Relaxed)
+    }
+
+    /// Active click animations for a live on-screen overlay.
+    pub fn active_clicks(&self) -> Vec<ActiveClick> {
+        if self.is_paused() {
+            return Vec::new();
+        }
+        pointer::snapshot_live_clicks(&self.live_clicks, Instant::now())
     }
 
     /// True once the capture loop ended on its own (max duration or error).

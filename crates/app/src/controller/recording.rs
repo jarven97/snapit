@@ -144,6 +144,9 @@ impl Controller {
             );
             return;
         };
+        let live_click_effect = options
+            .click_effects_enabled()
+            .then_some(options.click_effect);
         self.workflow_serial = self.workflow_serial.wrapping_add(1);
         self.recording_serial = self.recording_serial.wrapping_add(1);
         let recording_id = self.recording_serial;
@@ -152,7 +155,8 @@ impl Controller {
             recorder: None,
             start: Some(RecorderStart::default()),
             bar: None,
-            frame: Some(overlay.window),
+            frame: Some(overlay.clone()),
+            live_click_effects: live_click_effect.is_some(),
             started: false,
             format,
             dest,
@@ -161,9 +165,10 @@ impl Controller {
         self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
         let entered = overlay.window.update(cx, |_, window, cx| {
-            overlay
-                .view
-                .update(cx, |view, cx| view.enter_recording(selection, window, cx));
+            overlay.view.update(cx, |view, cx| {
+                view.enter_recording(selection, window, cx);
+                view.set_recording_click_effect(live_click_effect, cx);
+            });
             after_presented_frame(window, cx, move |_, cx| {
                 controller.update(cx, |this, cx| {
                     if this
@@ -264,8 +269,12 @@ impl Controller {
                         active.start = None;
                         active.recorder = Some(recorder);
                         active.started = true;
+                        let animate_clicks = active.live_click_effects;
                         cx.notify();
                         Self::tick_recording(cx);
+                        if animate_clicks {
+                            Self::tick_recording_clicks(recording_id, cx);
+                        }
                     }
                     Err(err) => {
                         if this.recording.is_none() {
@@ -403,6 +412,40 @@ impl Controller {
                         return false;
                     }
                     cx.notify();
+                    true
+                });
+                if !matches!(keep_ticking, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn tick_recording_clicks(recording_id: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(RECORDING_CLICK_TICK).await;
+                let keep_ticking = this.update(cx, |this, cx| {
+                    let Some(active) = this.recording.as_ref() else {
+                        return false;
+                    };
+                    if active.id != recording_id {
+                        return false;
+                    }
+                    let Some(frame) = active.frame.as_ref() else {
+                        return false;
+                    };
+                    let Some(recorder) = active.recorder.as_ref() else {
+                        frame
+                            .view
+                            .update(cx, |view, cx| view.set_recording_clicks(Vec::new(), cx));
+                        return false;
+                    };
+                    let clicks = recorder.active_clicks();
+                    frame
+                        .view
+                        .update(cx, |view, cx| view.set_recording_clicks(clicks, cx));
                     true
                 });
                 if !matches!(keep_ticking, Ok(true)) {
@@ -680,7 +723,7 @@ impl Controller {
         let windows = self
             .recording
             .take()
-            .map(|active| (active.bar, active.frame));
+            .map(|active| (active.bar, active.frame.map(|overlay| overlay.window)));
         if let Some((bar, frame)) = windows {
             let deferred_at = Instant::now();
             cx.defer(move |cx| {
@@ -705,76 +748,5 @@ impl Controller {
         cx.notify();
     }
 
-}
-
-fn discard_stale_recorder(recorder: Result<Recorder>, path: PathBuf) {
-    match recorder {
-        Ok(recorder) => {
-            if let Err(err) = std::thread::Builder::new()
-                .name("snapit-stale-recorder".into())
-                .spawn(move || {
-                    if let Err(err) = recorder.discard() {
-                        log::warn!("failed to discard stale recorder: {err:#}");
-                    }
-                })
-            {
-                log::warn!("failed to start stale-recorder cleanup: {err:#}");
-            }
-        }
-        Err(_) => {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-
-/// History kind for a finished recording, so GIFs and videos can sit side by
-/// side in the list.
-fn entry_kind(format: RecordFormat) -> EntryKind {
-    match format {
-        RecordFormat::Gif => EntryKind::Gif,
-        RecordFormat::Apng => EntryKind::Apng,
-        RecordFormat::Mp4 => EntryKind::Mp4,
-    }
-}
-
-
-/// Where a recording is written while it runs, and the name it takes once the
-/// encoder finishes. The `.part` file already sits in the final directory, so
-/// publishing it is a rename instead of a copy out of the temp directory. A
-/// save directory that cannot be written falls back to the temp directory.
-static NEXT_RECORDING_FILE: AtomicU64 = AtomicU64::new(0);
-
-fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
-    let extension = format.extension();
-    let serial = NEXT_RECORDING_FILE.fetch_add(1, Ordering::Relaxed) + 1;
-    let millis = chrono::Local::now().format("%Y-%m-%d %H.%M.%S%.3f");
-    let name = format!(
-        "SnapIt {millis}-{}-{serial}.{extension}",
-        std::process::id()
-    );
-    let paths_in = |dir: PathBuf| {
-        let dest = dir.join(&name);
-        (dest.with_extension(format!("{extension}.part")), dest)
-    };
-    let (part, dest) = paths_in(save_dir(cx));
-    // AVAssetWriter refuses to open an existing file, so probe writability
-    // with a throwaway sibling instead of the recording path itself.
-    let probe = part.with_extension("probe");
-    let writable = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .is_ok();
-    std::fs::remove_file(&probe).ok();
-    if writable {
-        (part, dest)
-    } else {
-        log::warn!(
-            "cannot record into {}; using the temporary directory",
-            part.display()
-        );
-        paths_in(std::env::temp_dir())
-    }
 }
 

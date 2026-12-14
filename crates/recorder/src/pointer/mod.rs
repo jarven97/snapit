@@ -6,7 +6,10 @@ mod shapes;
 #[cfg(test)]
 mod tests;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use snapit_capture::{HdrImage, MonitorInfo, Region, RgbaImage};
 
@@ -30,6 +33,44 @@ pub const CLICK_PALETTE: [[u8; 3]; 7] = [
 ];
 const CLICK_PREVIEW_SIZE: u32 = 64;
 
+/// An in-flight click animation expressed in normalized coordinates relative to
+/// the recorded region, for live UI overlays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveClick {
+    /// Horizontal position relative to the recorded region (`0.0..=1.0` inside).
+    pub x_ratio: f32,
+    /// Vertical position relative to the recorded region (`0.0..=1.0` inside).
+    pub y_ratio: f32,
+    /// Animation progress in `0.0..=1.0` over [`CLICK_DURATION`].
+    pub progress: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiveClick {
+    x_ratio: f32,
+    y_ratio: f32,
+    started: Instant,
+}
+
+pub(crate) type LiveClicks = Arc<Mutex<Vec<LiveClick>>>;
+
+pub(crate) fn snapshot_live_clicks(live_clicks: &LiveClicks, now: Instant) -> Vec<ActiveClick> {
+    let mut clicks = live_clicks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    clicks.retain(|click| now.saturating_duration_since(click.started) < CLICK_DURATION);
+    clicks
+        .iter()
+        .map(|click| ActiveClick {
+            x_ratio: click.x_ratio,
+            y_ratio: click.y_ratio,
+            progress: (now.saturating_duration_since(click.started).as_secs_f64()
+                / CLICK_DURATION.as_secs_f64())
+            .clamp(0.0, 1.0),
+        })
+        .collect()
+}
+
 pub(crate) struct PointerState {
     monitor: Option<MonitorInfo>,
     region: Region,
@@ -49,6 +90,7 @@ pub(crate) struct PointerState {
     #[cfg(target_os = "windows")]
     cursor_dirty: bool,
     clicks: Vec<Click>,
+    live_clicks: LiveClicks,
     #[cfg(target_os = "windows")]
     cursor: Option<CursorState>,
 }
@@ -109,6 +151,15 @@ fn hdr_pixels_for_composite(image: Arc<HdrImage>) -> HdrPixels {
     }
 }
 
+fn click_ratio(monitor_x: i32, monitor_y: i32, region: Region, position: (i32, i32)) -> (f64, f64) {
+    (
+        (f64::from(position.0) - f64::from(monitor_x) - f64::from(region.x))
+            / f64::from(region.width.max(0.001)),
+        (f64::from(position.1) - f64::from(monitor_y) - f64::from(region.y))
+            / f64::from(region.height.max(0.001)),
+    )
+}
+
 fn click_center(
     monitor_x: i32,
     monitor_y: i32,
@@ -117,12 +168,8 @@ fn click_center(
     width: u32,
     height: u32,
 ) -> (f64, f64) {
-    let scale_x = f64::from(width) / f64::from(region.width.max(0.001));
-    let scale_y = f64::from(height) / f64::from(region.height.max(0.001));
-    (
-        (f64::from(position.0) - f64::from(monitor_x) - f64::from(region.x)) * scale_x,
-        (f64::from(position.1) - f64::from(monitor_y) - f64::from(region.y)) * scale_y,
-    )
+    let (x_ratio, y_ratio) = click_ratio(monitor_x, monitor_y, region, position);
+    (x_ratio * f64::from(width), y_ratio * f64::from(height))
 }
 
 impl PointerState {
@@ -132,6 +179,7 @@ impl PointerState {
         captures_cursor: bool,
         click_effects: bool,
         click_effect: ClickEffect,
+        live_clicks: LiveClicks,
     ) -> Self {
         let monitor = snapit_capture::monitors().ok().and_then(|monitors| {
             monitors
@@ -176,6 +224,7 @@ impl PointerState {
             #[cfg(target_os = "windows")]
             cursor_dirty: captures_cursor,
             clicks: Vec::new(),
+            live_clicks,
             #[cfg(target_os = "windows")]
             cursor: None,
         }
@@ -193,6 +242,23 @@ impl PointerState {
                         position: sample.position,
                         started: at,
                     });
+                    if let Some(monitor) = &self.monitor {
+                        let (x_ratio, y_ratio) =
+                            click_ratio(monitor.x, monitor.y, self.region, sample.position);
+                        let now = Instant::now();
+                        let mut live = self
+                            .live_clicks
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        live.retain(|click| {
+                            now.saturating_duration_since(click.started) < CLICK_DURATION
+                        });
+                        live.push(LiveClick {
+                            x_ratio: x_ratio as f32,
+                            y_ratio: y_ratio as f32,
+                            started: now,
+                        });
+                    }
                     let inside = self.monitor.as_ref().is_some_and(|monitor| {
                         let x = f64::from(sample.position.0) - f64::from(monitor.x);
                         let y = f64::from(sample.position.1) - f64::from(monitor.y);
@@ -250,6 +316,9 @@ impl PointerState {
         self.buttons = sample.buttons;
         self.sampled_buttons = true;
         self.clicks.clear();
+        if let Ok(mut live) = self.live_clicks.lock() {
+            live.clear();
+        }
     }
 
     pub(crate) fn apply(&mut self, frame: FrameData, at: Duration) -> FrameData {
