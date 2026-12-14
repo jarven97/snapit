@@ -9,12 +9,16 @@ use gpui_kit::{
     Div, ParentElement as _, SharedString, Styled as _, Task, div, hsla, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px,
 };
-use snapit_ocr::{TextBlock, TextBounds, blocks_to_text, join_text_slices};
+use snapit_ocr::{QrCode, TextBlock, TextBounds, blocks_to_text, join_text_slices};
+
+use crate::controller::{InlineOcrResult, OcrFailure, OcrOutput, qr_payloads_text};
+use crate::ocr_models::RapidOcrRecovery;
 
 use super::geometry::{
     ViewRect, block_to_viewport, char_range_ratios, hit_test_block, scan_sweep_progress,
     slice_chars, x_to_char_ix,
 };
+use super::qr::hit_test_qr;
 
 /// Scan-sweep refresh cadence (~60 fps) while OCR runs or fades out.
 pub const SCAN_TICK: Duration = Duration::from_millis(16);
@@ -40,12 +44,18 @@ pub enum InlineOcrPhase {
     Done {
         blocks: Vec<TextBlock>,
         text: SharedString,
+        qr_codes: Vec<QrCode>,
         img_w: u32,
         img_h: u32,
         finished: Instant,
         scan_elapsed_at_finish: f32,
     },
-    Failed,
+    Failed {
+        recovery: Option<RapidOcrRecovery>,
+        qr_codes: Vec<QrCode>,
+        img_w: u32,
+        img_h: u32,
+    },
 }
 
 /// Interactive state for an in-place OCR overlay (scan sweep + native-style
@@ -56,6 +66,7 @@ pub struct InlineOcrSession {
     generation: u64,
     selection: Option<(TextPos, TextPos)>,
     hovered: Option<usize>,
+    hovered_qr: Option<usize>,
     dragging: bool,
     last_click: Option<(Instant, usize, u8)>,
     scan_task: Option<Task<()>>,
@@ -83,7 +94,14 @@ impl InlineOcrSession {
     }
 
     pub fn is_failed(&self) -> bool {
-        matches!(self.phase, InlineOcrPhase::Failed)
+        matches!(self.phase, InlineOcrPhase::Failed { .. })
+    }
+
+    pub fn failure_recovery(&self) -> Option<RapidOcrRecovery> {
+        match &self.phase {
+            InlineOcrPhase::Failed { recovery, .. } => *recovery,
+            _ => None,
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -118,12 +136,55 @@ impl InlineOcrSession {
         matches!(&self.phase, InlineOcrPhase::Done { text, .. } if !text.is_empty())
     }
 
+    pub fn qr_codes(&self) -> &[QrCode] {
+        match &self.phase {
+            InlineOcrPhase::Done { qr_codes, .. } | InlineOcrPhase::Failed { qr_codes, .. } => {
+                qr_codes
+            }
+            _ => &[],
+        }
+    }
+
+    pub fn qr_count(&self) -> usize {
+        self.qr_codes().len()
+    }
+
     pub fn is_dragging_marquee(&self) -> bool {
         self.dragging
     }
 
     pub fn hovered_block(&self) -> Option<usize> {
         self.hovered
+    }
+
+    pub fn hovered_qr(&self) -> Option<usize> {
+        self.hovered_qr
+    }
+
+    pub fn hovered_qr_code(&self) -> Option<(usize, &QrCode, u32, u32)> {
+        let ix = self.hovered_qr?;
+        let (qr_codes, img_w, img_h) = match &self.phase {
+            InlineOcrPhase::Done {
+                qr_codes,
+                img_w,
+                img_h,
+                ..
+            }
+            | InlineOcrPhase::Failed {
+                qr_codes,
+                img_w,
+                img_h,
+                ..
+            } => (qr_codes, *img_w, *img_h),
+            _ => return None,
+        };
+        qr_codes.get(ix).map(|qr| (ix, qr, img_w, img_h))
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        let had_text = self.hovered.take().is_some();
+        let had_qr = self.hovered_qr.take().is_some();
+        had_text || had_qr
     }
 
     /// Ordered non-empty selection `(lo, hi)` when `anchor != focus`.
@@ -143,6 +204,7 @@ impl InlineOcrSession {
         self.generation = self.generation.wrapping_add(1);
         self.selection = None;
         self.hovered = None;
+        self.hovered_qr = None;
         self.dragging = false;
         self.last_click = None;
         self.scan_task = None;
@@ -163,7 +225,7 @@ impl InlineOcrSession {
         generation: u64,
         img_w: u32,
         img_h: u32,
-        result: Result<(Vec<TextBlock>, String, &'static str), String>,
+        result: InlineOcrResult,
     ) -> bool {
         if self.generation != generation {
             return false;
@@ -174,20 +236,34 @@ impl InlineOcrSession {
         };
         self.selection = None;
         self.hovered = None;
+        self.hovered_qr = None;
         self.dragging = false;
         self.last_click = None;
         self.phase = match result {
-            Ok((blocks, text, _engine)) => InlineOcrPhase::Done {
+            Ok(OcrOutput {
+                blocks,
+                text,
+                qr_codes,
+                ..
+            }) => InlineOcrPhase::Done {
                 blocks,
                 text: text.into(),
+                qr_codes,
                 img_w,
                 img_h,
                 finished: Instant::now(),
                 scan_elapsed_at_finish,
             },
-            Err(_) => {
+            Err(OcrFailure {
+                recovery, qr_codes, ..
+            }) => {
                 self.scan_task = None;
-                InlineOcrPhase::Failed
+                InlineOcrPhase::Failed {
+                    recovery,
+                    qr_codes,
+                    img_w,
+                    img_h,
+                }
             }
         };
         true
@@ -199,6 +275,7 @@ impl InlineOcrSession {
         self.phase = InlineOcrPhase::Idle;
         self.selection = None;
         self.hovered = None;
+        self.hovered_qr = None;
         self.dragging = false;
         self.last_click = None;
         self.scan_task = None;
@@ -206,9 +283,16 @@ impl InlineOcrSession {
 
     /// Return the text to copy: selected character slices smart-joined in
     /// reading order when a selection is active, otherwise the smart-joined
-    /// full recognized text.
+    /// full recognized text, falling back to decoded QR payloads when no text
+    /// was found.
     pub fn copy_text(&self) -> Option<String> {
-        let InlineOcrPhase::Done { blocks, text, .. } = &self.phase else {
+        let InlineOcrPhase::Done {
+            blocks,
+            text,
+            qr_codes,
+            ..
+        } = &self.phase
+        else {
             return None;
         };
         if let Some((lo, hi)) = self.ordered_selection() {
@@ -237,9 +321,17 @@ impl InlineOcrSession {
             (!joined.is_empty()).then_some(joined)
         } else if !blocks.is_empty() {
             let joined = blocks_to_text(blocks);
-            (!joined.is_empty()).then_some(joined)
+            if !joined.is_empty() {
+                Some(joined)
+            } else if !qr_codes.is_empty() {
+                Some(qr_payloads_text(qr_codes))
+            } else {
+                None
+            }
         } else if !text.is_empty() {
             Some(text.to_string())
+        } else if !qr_codes.is_empty() {
+            Some(qr_payloads_text(qr_codes))
         } else {
             None
         }
@@ -354,14 +446,21 @@ impl InlineOcrSession {
         rect_h: f32,
         pressed: bool,
     ) -> bool {
-        let InlineOcrPhase::Done {
-            blocks,
-            img_w,
-            img_h,
-            ..
-        } = &self.phase
-        else {
-            return false;
+        let (blocks, qr_codes, img_w, img_h): (&[TextBlock], &[QrCode], u32, u32) = match &self.phase {
+            InlineOcrPhase::Done {
+                blocks,
+                qr_codes,
+                img_w,
+                img_h,
+                ..
+            } => (blocks, qr_codes, *img_w, *img_h),
+            InlineOcrPhase::Failed {
+                qr_codes,
+                img_w,
+                img_h,
+                ..
+            } => (&[], qr_codes, *img_w, *img_h),
+            _ => return false,
         };
         let target = ViewRect {
             x: 0.0,
@@ -369,11 +468,11 @@ impl InlineOcrSession {
             w: rect_w,
             h: rect_h,
         };
-        if pressed && self.dragging {
+        if pressed && self.dragging && !blocks.is_empty() {
             let cx = local_x.clamp(0.0, rect_w);
             let cy = local_y.clamp(0.0, rect_h);
             if let Some((anchor, prev_focus)) = self.selection {
-                if let Some(focus) = locate_text_pos(cx, cy, blocks, *img_w, *img_h, target, true)
+                if let Some(focus) = locate_text_pos(cx, cy, blocks, img_w, img_h, target, true)
                     && focus != prev_focus
                 {
                     if focus != anchor {
@@ -382,7 +481,7 @@ impl InlineOcrSession {
                     self.selection = Some((anchor, focus));
                     return true;
                 }
-            } else if let Some(pos) = locate_text_pos(cx, cy, blocks, *img_w, *img_h, target, false)
+            } else if let Some(pos) = locate_text_pos(cx, cy, blocks, img_w, img_h, target, false)
             {
                 self.selection = Some((pos, pos));
                 return true;
@@ -390,16 +489,21 @@ impl InlineOcrSession {
             return false;
         }
 
-        let next_hover = if target.contains(local_x, local_y) {
-            hit_test_block(local_x, local_y, blocks, *img_w, *img_h, target)
+        let inside = target.contains(local_x, local_y);
+        let next_qr = if inside {
+            hit_test_qr(local_x, local_y, qr_codes, img_w, img_h, target, self.hovered_qr)
         } else {
             None
         };
-        if next_hover != self.hovered {
-            self.hovered = next_hover;
-            return true;
-        }
-        false
+        let next_hover = if inside && next_qr.is_none() {
+            hit_test_block(local_x, local_y, blocks, img_w, img_h, target)
+        } else {
+            None
+        };
+        let changed = next_qr != self.hovered_qr || next_hover != self.hovered;
+        self.hovered_qr = next_qr;
+        self.hovered = next_hover;
+        changed
     }
 
     /// Finish an active text-selection drag.
@@ -477,7 +581,7 @@ pub fn render_inline_ocr_layer(
     theme: &Theme,
 ) -> Option<Div> {
     match &session.phase {
-        InlineOcrPhase::Idle | InlineOcrPhase::Failed => None,
+        InlineOcrPhase::Idle | InlineOcrPhase::Failed { .. } => None,
         InlineOcrPhase::Running { started } => {
             Some(render_scan_sweep(rect_w, rect_h, started.elapsed().as_secs_f32()))
         }
@@ -532,7 +636,8 @@ pub fn render_inline_ocr_layer(
                 }
             }
 
-            let over_text = session.hovered.is_some() || session.dragging;
+            let over_text =
+                session.hovered_qr.is_none() && (session.hovered.is_some() || session.dragging);
             Some(
                 div()
                     .absolute()
@@ -627,105 +732,5 @@ fn locate_text_pos(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_blocks() -> Vec<TextBlock> {
-        vec![
-            TextBlock::new("hello world", TextBounds::new(10.0, 10.0, 110.0, 20.0)),
-            TextBlock::new("second line", TextBounds::new(10.0, 50.0, 110.0, 20.0)),
-            TextBlock::new("third line", TextBounds::new(10.0, 90.0, 100.0, 20.0)),
-        ]
-    }
-
-    #[test]
-    fn drag_selects_character_range_within_and_across_lines() {
-        let mut s = InlineOcrSession::default();
-        let gen1 = s.start();
-        assert!(s.finish(
-            gen1,
-            200,
-            200,
-            Ok((sample_blocks(), "hello world\nsecond line\nthird line".into(), "RapidOCRLite")),
-        ));
-        // No selection -> copies full text.
-        assert_eq!(
-            s.copy_text().as_deref(),
-            Some("hello world\nsecond line\nthird line")
-        );
-
-        // Drag across the second half of line 0 ("world").
-        assert!(s.pointer_down(66.0, 20.0, 200.0, 200.0, false, false));
-        assert!(s.pointer_move(120.0, 20.0, 200.0, 200.0, true));
-        assert!(s.pointer_up());
-        assert_eq!(s.selected_count(), 1);
-        let copied = s.copy_text().unwrap();
-        assert!(copied.contains("world"), "expected 'world' in {copied:?}");
-        assert!(!copied.contains("hello"), "unexpected 'hello' in {copied:?}");
-
-        // Drag from middle of line 0 down into line 1.
-        assert!(s.pointer_down(66.0, 20.0, 200.0, 200.0, false, false));
-        assert!(s.pointer_move(70.0, 60.0, 200.0, 200.0, true));
-        assert!(s.pointer_up());
-        assert_eq!(s.selected_count(), 2);
-        let multi = s.copy_text().unwrap();
-        assert!(multi.contains("world") && multi.contains("sec"), "got {multi:?}");
-    }
-
-    #[test]
-    fn double_click_selects_line_and_select_all_covers_everything() {
-        let mut s = InlineOcrSession::default();
-        let gen1 = s.start();
-        assert!(s.finish(gen1, 200, 200, Ok((sample_blocks(), String::new(), "test"))));
-
-        // Double click on line 1.
-        assert!(s.pointer_down(30.0, 60.0, 200.0, 200.0, false, false));
-        assert!(s.pointer_up());
-        assert!(s.pointer_down(30.0, 60.0, 200.0, 200.0, false, false));
-        assert_eq!(s.copy_text().as_deref(), Some("second line"));
-
-        assert!(s.select_all());
-        assert_eq!(s.selected_count(), 3);
-        assert_eq!(
-            s.copy_text().as_deref(),
-            Some("hello world\nsecond line\nthird line")
-        );
-    }
-
-    #[test]
-    fn wrapped_paragraph_selection_merges_without_hard_newline() {
-        let mut s = InlineOcrSession::default();
-        let g = s.start();
-        let blocks = vec![
-            TextBlock::new(
-                "这是一段自动换行的中文段落内容",
-                TextBounds::new(10.0, 10.0, 180.0, 20.0),
-            ),
-            TextBlock::new(
-                "继续在下一行展示。",
-                TextBounds::new(10.0, 35.0, 120.0, 20.0),
-            ),
-        ];
-        assert!(s.finish(g, 200, 100, Ok((blocks, String::new(), "test"))));
-        assert!(s.select_all());
-        assert_eq!(
-            s.copy_text().as_deref(),
-            Some("这是一段自动换行的中文段落内容继续在下一行展示。")
-        );
-    }
-
-    #[test]
-    fn stale_generation_is_ignored_and_clear_resets() {
-        let mut s = InlineOcrSession::default();
-        let g1 = s.start();
-        let g2 = s.start();
-        assert!(!s.finish(g1, 100, 100, Ok((sample_blocks(), "old".into(), "test"))));
-        assert!(s.needs_animation_tick());
-        assert!(s.finish(g2, 100, 100, Ok((sample_blocks(), "new".into(), "test"))));
-        assert!(s.needs_animation_tick());
-        s.clear();
-        assert!(!s.is_active());
-        assert!(!s.needs_animation_tick());
-        assert_eq!(s.copy_text(), None);
-    }
-}
+#[path = "inline_tests.rs"]
+mod tests;

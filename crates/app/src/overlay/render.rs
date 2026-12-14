@@ -63,7 +63,9 @@ impl Render for OverlayView {
         let cursor = if let Some(handle) = self.hover_handle {
             resize_cursor(Some(handle))
         } else if self.ocr.is_active() {
-            if self.ocr.hovered_block().is_some() {
+            if self.ocr.hovered_qr().is_some() {
+                CursorStyle::Arrow
+            } else if self.ocr.hovered_block().is_some() {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::Arrow
@@ -263,7 +265,9 @@ impl Render for OverlayView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_right_mouse_up))
             .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
-                if this.pointer.take().is_some() {
+                let pointer = this.pointer.take().is_some();
+                let ocr_hover = this.ocr.clear_hover();
+                if pointer || ocr_hover {
                     cx.notify();
                 }
             }))
@@ -480,9 +484,10 @@ impl Render for OverlayView {
                             .object_fit(ObjectFit::Fill),
                     )
                 })
-                .when_some(self.render_inline_ocr_overlay(bounds, cx.theme()), |this, layer| {
-                    this.child(layer)
-                })
+                .when_some(
+                    self.render_inline_ocr_overlay(bounds, &cx.theme().clone(), cx),
+                    |this, layer| this.child(layer),
+                )
                 .when(!collecting && !composed, |this| {
                     this.children(resize_handles(bounds, ring, cx.theme().background))
                 })

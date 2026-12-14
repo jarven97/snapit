@@ -393,7 +393,7 @@ impl Render for ImageEditorView {
                                                 ))
                                             })
                                             .when_some(
-                                                self.render_inline_ocr_overlay(&theme),
+                                                self.render_inline_ocr_overlay(&theme, cx),
                                                 |this, layer| this.child(layer),
                                             ),
                                     ),

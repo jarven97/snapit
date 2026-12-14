@@ -6,6 +6,8 @@
 //!   drag marquee) + `Cmd|Ctrl+C` copy + `Cmd|Ctrl+A` select all + compact
 //!   floating OCR action bar.
 
+use std::rc::Rc;
+
 use gpui_kit::component::{
     Disableable as _, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
@@ -19,7 +21,11 @@ use gpui_kit::{
 
 use crate::capture_toolbar;
 use crate::controller::InlineOcrResult;
+use crate::ocr_models::{self, RapidOcrRecovery};
+use crate::ocr_view::geometry::ViewRect;
 use crate::ocr_view::inline::{SCAN_TICK, render_inline_ocr_layer};
+use crate::ocr_view::qr::{AfterOpenUrlFn, QrActionFn, confirm_open_qr_url, render_qr_hover_pill};
+use crate::session::SessionCommand;
 
 use super::OverlayView;
 
@@ -64,11 +70,17 @@ impl OverlayView {
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = ocr_task.await;
             this.update(cx, |this, cx| {
-                let empty = matches!(&result, Ok((blocks, text, _)) if blocks.is_empty() && text.is_empty());
-                let err_msg = result.as_ref().err().cloned();
+                let empty = matches!(
+                    &result,
+                    Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
+                );
+                let err_toast = result.as_ref().err().map(|err| match err.recovery {
+                    Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
+                    None => format!("{}: {}", t!("ocr.failed"), err.message),
+                });
                 if this.ocr.finish(generation, img_w, img_h, result) {
-                    if let Some(err) = err_msg {
-                        this.show_toast(format!("{}: {err}", t!("ocr.failed")), cx);
+                    if let Some(msg) = err_toast {
+                        this.show_toast(msg, cx);
                     } else if empty {
                         this.show_toast(t!("ocr.empty").to_string(), cx);
                     }
@@ -150,6 +162,9 @@ impl OverlayView {
             return false;
         };
         if !pressed && !bounds.contains(&position) && !self.ocr.is_dragging_marquee() {
+            if self.ocr.clear_hover() {
+                cx.notify();
+            }
             return false;
         }
         let lx = (position.x - bounds.origin.x).as_f32();
@@ -198,13 +213,53 @@ impl OverlayView {
         &self,
         bounds: Bounds<Pixels>,
         theme: &Theme,
+        cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let layer = render_inline_ocr_layer(
-            &self.ocr,
-            bounds.size.width.as_f32(),
-            bounds.size.height.as_f32(),
-            theme,
-        )?;
+        let w = bounds.size.width.as_f32();
+        let h = bounds.size.height.as_f32();
+        let layer = render_inline_ocr_layer(&self.ocr, w, h, theme);
+        let qr_pill = (!self.ocr.is_dragging_marquee())
+            .then(|| self.ocr.hovered_qr_code())
+            .flatten()
+            .map(|(qr_ix, qr, img_w, img_h)| {
+                let target = ViewRect { x: 0.0, y: 0.0, w, h };
+                let overlay = cx.entity();
+                let copy_overlay = overlay.clone();
+                let open_overlay = overlay;
+                let on_copy: QrActionFn = Rc::new(move |payload, _, cx| {
+                    copy_overlay.update(cx, |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(payload));
+                        this.show_toast(t!("qr.copied").to_string(), cx);
+                    });
+                });
+                let on_open_url: QrActionFn = Rc::new(move |url, window, cx| {
+                    let close_overlay = open_overlay.clone();
+                    let after_open: AfterOpenUrlFn = Rc::new(move |_, cx| {
+                        let close_overlay = close_overlay.clone();
+                        cx.defer(move |cx| {
+                            close_overlay.update(cx, |this, cx| {
+                                this.request(SessionCommand::Cancel, cx);
+                            });
+                        });
+                    });
+                    confirm_open_qr_url(url, Some(after_open), window, cx);
+                });
+                render_qr_hover_pill(
+                    qr,
+                    qr_ix,
+                    img_w,
+                    img_h,
+                    target,
+                    "overlay-qr",
+                    on_copy,
+                    on_open_url,
+                    theme,
+                )
+            });
+
+        if layer.is_none() && qr_pill.is_none() {
+            return None;
+        }
         Some(
             div()
                 .absolute()
@@ -213,7 +268,8 @@ impl OverlayView {
                 .w(bounds.size.width)
                 .h(bounds.size.height)
                 .overflow_hidden()
-                .child(layer),
+                .when_some(layer, |this, layer| this.child(layer))
+                .when_some(qr_pill, |this, pill| this.child(pill)),
         )
     }
 
@@ -227,13 +283,20 @@ impl OverlayView {
         let total = self.ocr.block_count();
         let selected = self.ocr.selected_count();
         let has_text = self.ocr.has_text();
+        let qr_count = self.ocr.qr_count();
 
         let status_label = if self.ocr.is_failed() {
             t!("ocr.failed").to_string()
-        } else if total == 0 {
+        } else if total == 0 && qr_count == 0 {
             t!("ocr.empty").to_string()
+        } else if total == 0 && qr_count == 1 {
+            t!("qr.found_one").to_string()
+        } else if total == 0 && qr_count > 1 {
+            t!("qr.found_many", count = qr_count).to_string()
         } else if selected > 0 {
             t!("ocr.blocks_selected", selected = selected, total = total).to_string()
+        } else if qr_count > 0 {
+            t!("ocr.blocks_and_qr_count", count = total, qr = qr_count).to_string()
         } else {
             t!("ocr.blocks_count", count = total).to_string()
         };
@@ -286,6 +349,26 @@ impl OverlayView {
                             }
                         })),
                 )
+            })
+            .when(self.ocr.is_failed(), |this| {
+                this.when_some(self.ocr.failure_recovery(), |this, recovery| {
+                    this.child(
+                        Button::new("overlay-ocr-recovery")
+                            .outline()
+                            .xsmall()
+                            .label(recovery.action_label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if recovery == RapidOcrRecovery::SwitchOnly {
+                                    ocr_models::switch_to_rapidocr(cx);
+                                    this.show_toast(t!("ocr.recovery.switched").to_string(), cx);
+                                    this.request(SessionCommand::Recognize, cx);
+                                } else {
+                                    ocr_models::start_recovery_in_settings(recovery, cx);
+                                    this.request(SessionCommand::Cancel, cx);
+                                }
+                            })),
+                    )
+                })
             })
             .child(
                 Button::new("overlay-ocr-exit")

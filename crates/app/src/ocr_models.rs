@@ -12,8 +12,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{App, Global};
 use snapit_ocr::{
-    RapidOcrManifest, RapidOcrModelStatus, expected_rapidocr_manifest, rapidocr_model_status,
-    rapidocr_models_dir, verify_rapidocr_dir_sha256,
+    OcrBackend, RapidOcrManifest, RapidOcrModelStatus, expected_rapidocr_manifest,
+    rapidocr_model_status, rapidocr_models_dir, verify_rapidocr_dir_sha256,
 };
 
 use crate::controller::Controller;
@@ -68,6 +68,80 @@ pub fn state(cx: &App) -> &OcrModelState {
 
 pub fn current_status() -> RapidOcrModelStatus {
     rapidocr_model_status(rapidocr_models_dir())
+}
+
+/// Actionable RapidOCRLite recovery path when OCR fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RapidOcrRecovery {
+    SwitchAndDownload,
+    SwitchOnly,
+    DownloadOnly,
+}
+
+impl RapidOcrRecovery {
+    pub fn hint_text(self) -> String {
+        match self {
+            Self::SwitchAndDownload => t!("ocr.recovery.switch_and_download.hint").to_string(),
+            Self::SwitchOnly => t!("ocr.recovery.switch_only.hint").to_string(),
+            Self::DownloadOnly => t!("ocr.recovery.download_only.hint").to_string(),
+        }
+    }
+
+    pub fn action_label(self) -> String {
+        match self {
+            Self::SwitchAndDownload => t!("ocr.recovery.switch_and_download.action").to_string(),
+            Self::SwitchOnly => t!("ocr.recovery.switch_only.action").to_string(),
+            Self::DownloadOnly => t!("ocr.recovery.download_only.action").to_string(),
+        }
+    }
+}
+
+pub fn classify_recovery(
+    configured_backend: OcrBackend,
+    model_status: &RapidOcrModelStatus,
+) -> Option<RapidOcrRecovery> {
+    let using_rapidocr = configured_backend == OcrBackend::RapidOcr;
+    let models_ready = matches!(
+        model_status,
+        RapidOcrModelStatus::Ready { .. }
+            | RapidOcrModelStatus::UpdateAvailable { .. }
+            | RapidOcrModelStatus::Custom { .. }
+    );
+    match (using_rapidocr, models_ready) {
+        (false, false) => Some(RapidOcrRecovery::SwitchAndDownload),
+        (false, true) => Some(RapidOcrRecovery::SwitchOnly),
+        (true, false) => Some(RapidOcrRecovery::DownloadOnly),
+        (true, true) => None,
+    }
+}
+
+pub fn detect_recovery(configured_backend: OcrBackend) -> Option<RapidOcrRecovery> {
+    classify_recovery(configured_backend, &current_status())
+}
+
+pub fn switch_to_rapidocr(cx: &mut App) {
+    crate::settings::AppSettings::update(cx, |config| {
+        config.ocr.engine = OcrBackend::RapidOcr.as_str().to_string();
+    });
+    Controller::global(cx).update(cx, |controller, _| controller.reset_ocr_engine());
+}
+
+pub fn start_recovery_in_settings(recovery: RapidOcrRecovery, cx: &mut App) {
+    if matches!(
+        recovery,
+        RapidOcrRecovery::SwitchAndDownload | RapidOcrRecovery::SwitchOnly
+    ) {
+        switch_to_rapidocr(cx);
+    }
+    if matches!(
+        recovery,
+        RapidOcrRecovery::SwitchAndDownload | RapidOcrRecovery::DownloadOnly
+    ) {
+        start_download(cx);
+    }
+    Controller::global(cx).update(cx, |controller, cx| {
+        controller.open_settings_page(crate::settings_view::SettingsPage::Ocr, cx);
+    });
 }
 
 /// Candidate download URLs for the RapidOCRLite model archive.
@@ -371,5 +445,77 @@ mod tests {
         assert!(!staged.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_recovery_covers_all_backend_and_model_combinations() {
+        let ready = RapidOcrModelStatus::Ready {
+            version: "1.0.0".to_string(),
+            dir: PathBuf::from("models"),
+        };
+        let update_avail = RapidOcrModelStatus::UpdateAvailable {
+            installed_version: "1.0.0".to_string(),
+            latest_version: "1.1.0".to_string(),
+            dir: PathBuf::from("models"),
+        };
+        let custom = RapidOcrModelStatus::Custom {
+            dir: PathBuf::from("models"),
+        };
+        let missing = RapidOcrModelStatus::Missing {
+            dir: PathBuf::from("models"),
+        };
+        let corrupted = RapidOcrModelStatus::Corrupted {
+            reason: "bad hash".to_string(),
+            dir: PathBuf::from("models"),
+        };
+        let incompatible = RapidOcrModelStatus::Incompatible {
+            installed_version: "0.1.0".to_string(),
+            min_compatible_version: "1.0.0".to_string(),
+            latest_version: "1.0.0".to_string(),
+            dir: PathBuf::from("models"),
+        };
+
+        for backend in [OcrBackend::Auto, OcrBackend::System] {
+            assert_eq!(
+                classify_recovery(backend, &missing),
+                Some(RapidOcrRecovery::SwitchAndDownload)
+            );
+            assert_eq!(
+                classify_recovery(backend, &corrupted),
+                Some(RapidOcrRecovery::SwitchAndDownload)
+            );
+            assert_eq!(
+                classify_recovery(backend, &incompatible),
+                Some(RapidOcrRecovery::SwitchAndDownload)
+            );
+            assert_eq!(
+                classify_recovery(backend, &ready),
+                Some(RapidOcrRecovery::SwitchOnly)
+            );
+            assert_eq!(
+                classify_recovery(backend, &update_avail),
+                Some(RapidOcrRecovery::SwitchOnly)
+            );
+            assert_eq!(
+                classify_recovery(backend, &custom),
+                Some(RapidOcrRecovery::SwitchOnly)
+            );
+        }
+
+        assert_eq!(
+            classify_recovery(OcrBackend::RapidOcr, &missing),
+            Some(RapidOcrRecovery::DownloadOnly)
+        );
+        assert_eq!(
+            classify_recovery(OcrBackend::RapidOcr, &corrupted),
+            Some(RapidOcrRecovery::DownloadOnly)
+        );
+        assert_eq!(
+            classify_recovery(OcrBackend::RapidOcr, &incompatible),
+            Some(RapidOcrRecovery::DownloadOnly)
+        );
+        assert_eq!(classify_recovery(OcrBackend::RapidOcr, &ready), None);
+        assert_eq!(classify_recovery(OcrBackend::RapidOcr, &update_avail), None);
+        assert_eq!(classify_recovery(OcrBackend::RapidOcr, &custom), None);
     }
 }

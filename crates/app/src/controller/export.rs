@@ -1,7 +1,21 @@
 use super::*;
 
-pub(crate) type InlineOcrResult =
-    std::result::Result<(Vec<snapit_ocr::TextBlock>, String, &'static str), String>;
+#[derive(Clone, Debug)]
+pub(crate) struct OcrOutput {
+    pub blocks: Vec<snapit_ocr::TextBlock>,
+    pub text: String,
+    pub qr_codes: Vec<snapit_ocr::QrCode>,
+    pub engine: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OcrFailure {
+    pub message: String,
+    pub recovery: Option<crate::ocr_models::RapidOcrRecovery>,
+    pub qr_codes: Vec<snapit_ocr::QrCode>,
+}
+
+pub(crate) type InlineOcrResult = std::result::Result<OcrOutput, OcrFailure>;
 
 impl Controller {
     pub fn reset_ocr_engine(&mut self) {
@@ -444,57 +458,55 @@ impl Controller {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let engine: Arc<dyn OcrEngine> = match engine {
-                        Some(engine) => engine,
-                        None => Arc::from(snapit_ocr::engine_with(&options)?),
-                    };
-                    let blocks = snapit_ocr::recognize_rows(
-                        engine.as_ref(),
-                        clean_sdr.width(),
-                        clean_sdr.height(),
-                        |start, rows| clean_sdr.read_rows(start, rows),
-                    )?;
-                    Ok::<_, anyhow::Error>((engine, blocks))
+                    run_ocr_and_qr_job(&clean_sdr, engine, &options)
                 })
                 .await;
 
             match result {
-                Ok((engine, blocks)) => {
-                    let name = engine.name();
-                    let text = snapit_ocr::blocks_to_text(&blocks);
+                Ok(OcrJobOutcome { engine, output }) => {
                     log::info!(
-                        "ocr (inline): engine={name} size={width}x{height} lines={} chars={} in {:.1} ms",
-                        blocks.len(),
-                        text.chars().count(),
+                        "ocr (inline): engine={} size={width}x{height} lines={} chars={} qr={} in {:.1} ms",
+                        output.engine,
+                        output.blocks.len(),
+                        output.text.chars().count(),
+                        output.qr_codes.len(),
                         ms(started.elapsed()),
                     );
+                    let history_text = history_text_for_ocr(&output.text, &output.qr_codes);
                     this.update(cx, |this, cx| {
-                        if this.ocr_engine_revision == engine_revision {
+                        if this.ocr_engine_revision == engine_revision
+                            && let Some(engine) = engine
+                        {
                             this.ocr_engine = Some(engine);
                         }
                         if let Some((composition, scale)) = history_entry {
                             HistoryStore::global(cx).update(cx, |history, cx| {
-                                history.add_image(composition, scale, Some(text.clone()), cx)
+                                history.add_image(composition, scale, Some(history_text), cx)
                             });
                         }
                     })
                     .ok();
-                    Ok((blocks, text, name))
+                    Ok(output)
                 }
-                Err(err) => {
+                Err(failure) => {
                     log::error!(
-                        "ocr (inline) failed (size={width}x{height}, backend={backend_setting}, language={language_setting}) in {:.1} ms: {err:#}",
+                        "ocr (inline) failed (size={width}x{height}, backend={backend_setting}, language={language_setting}, qr={}, recovery={:?}) in {:.1} ms: {}",
+                        failure.qr_codes.len(),
+                        failure.recovery,
                         ms(started.elapsed()),
+                        failure.message,
                     );
                     if let Some((composition, scale)) = history_entry {
+                        let history_text = (!failure.qr_codes.is_empty())
+                            .then(|| qr_payloads_text(&failure.qr_codes));
                         this.update(cx, |_, cx| {
                             HistoryStore::global(cx).update(cx, |history, cx| {
-                                history.add_image(composition, scale, None, cx)
+                                history.add_image(composition, scale, history_text, cx)
                             });
                         })
                         .ok();
                     }
-                    Err(format!("{err:#}"))
+                    Err(failure)
                 }
             }
         })
@@ -546,65 +558,75 @@ impl Controller {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let engine: Arc<dyn OcrEngine> = match engine {
-                        Some(engine) => engine,
-                        None => Arc::from(snapit_ocr::engine_with(&options)?),
-                    };
-                    let blocks = snapit_ocr::recognize_rows(
-                        engine.as_ref(),
-                        clean_sdr.width(),
-                        clean_sdr.height(),
-                        |start, rows| clean_sdr.read_rows(start, rows),
-                    )?;
-                    Ok::<_, anyhow::Error>((engine, blocks))
+                    run_ocr_and_qr_job(&clean_sdr, engine, &options)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if !this.accept_ocr_result(revision) {
                     return;
                 }
-                let text = result
-                    .as_ref()
-                    .ok()
-                    .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
+                let text = match &result {
+                    Ok(outcome) => Some(history_text_for_ocr(&outcome.output.text, &outcome.output.qr_codes)),
+                    Err(failure) if !failure.qr_codes.is_empty() => {
+                        Some(qr_payloads_text(&failure.qr_codes))
+                    }
+                    Err(_) => None,
+                };
                 if let Some((composition, scale)) = history_entry {
                     HistoryStore::global(cx).update(cx, |history, cx| {
-                        history.add_image(composition, scale, text.clone(), cx)
+                        history.add_image(composition, scale, text, cx)
                     });
                 }
                 this.ocr = match result {
-                    Ok((engine, blocks)) => {
-                        let name = engine.name();
-                        if this.ocr_engine_revision == engine_revision {
+                    Ok(OcrJobOutcome { engine, output }) => {
+                        if this.ocr_engine_revision == engine_revision
+                            && let Some(engine) = engine
+                        {
                             this.ocr_engine = Some(engine);
                         }
-                        let text: SharedString = text.unwrap_or_default().into();
+                        let text: SharedString = output.text.into();
+                        let qr_codes = output.qr_codes;
+                        let name = output.engine;
                         log::info!(
-                            "ocr: engine={name} size={width}x{height} lines={} chars={} in {:.1} ms",
-                            blocks.len(),
+                            "ocr: engine={name} size={width}x{height} lines={} chars={} qr={} in {:.1} ms",
+                            output.blocks.len(),
                             text.chars().count(),
+                            qr_codes.len(),
                             ms(started.elapsed()),
                         );
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        let copy_payload = if !text.is_empty() {
+                            Some(text.to_string())
+                        } else if !qr_codes.is_empty() {
+                            Some(qr_payloads_text(&qr_codes))
+                        } else {
+                            None
+                        };
+                        if let Some(payload) = copy_payload {
+                            cx.write_to_clipboard(ClipboardItem::new_string(payload));
                         }
                         OcrState::Done {
                             image: preview,
                             render,
-                            blocks,
+                            blocks: output.blocks,
                             text,
+                            qr_codes,
                             engine: name,
                         }
                     }
-                    Err(err) => {
+                    Err(failure) => {
                         log::error!(
-                            "ocr failed (size={width}x{height}, backend={backend_setting}, language={language_setting}) in {:.1} ms: {err:#}",
+                            "ocr failed (size={width}x{height}, backend={backend_setting}, language={language_setting}, qr={}, recovery={:?}) in {:.1} ms: {}",
+                            failure.qr_codes.len(),
+                            failure.recovery,
                             ms(started.elapsed()),
+                            failure.message,
                         );
                         OcrState::Failed {
                             image: preview,
                             render,
-                            error: format!("{err:#}").into(),
+                            error: failure.message.into(),
+                            recovery: failure.recovery,
+                            qr_codes: failure.qr_codes,
                         }
                     }
                 };
@@ -615,6 +637,90 @@ impl Controller {
         .detach();
     }
 
+}
+
+struct OcrJobOutcome {
+    engine: Option<Arc<dyn OcrEngine>>,
+    output: OcrOutput,
+}
+
+fn run_ocr_and_qr_job(
+    clean_sdr: &ImageSource,
+    cached_engine: Option<Arc<dyn OcrEngine>>,
+    options: &OcrOptions,
+) -> std::result::Result<OcrJobOutcome, OcrFailure> {
+    let (text_res, qr_codes) = std::thread::scope(|scope| {
+        let qr_handle = scope.spawn(|| detect_qr_from_source(clean_sdr));
+        let text_res: Result<(Arc<dyn OcrEngine>, Vec<snapit_ocr::TextBlock>)> = (|| {
+            let engine: Arc<dyn OcrEngine> = match cached_engine {
+                Some(engine) => engine,
+                None => Arc::from(snapit_ocr::engine_with(options)?),
+            };
+            let blocks = snapit_ocr::recognize_rows(
+                engine.as_ref(),
+                clean_sdr.width(),
+                clean_sdr.height(),
+                |start, rows| clean_sdr.read_rows(start, rows),
+            )?;
+            Ok((engine, blocks))
+        })();
+        let qr_codes = qr_handle.join().unwrap_or_default();
+        (text_res, qr_codes)
+    });
+
+    match text_res {
+        Ok((engine, blocks)) => {
+            let name = engine.name();
+            let text = snapit_ocr::blocks_to_text(&blocks);
+            Ok(OcrJobOutcome {
+                engine: Some(engine),
+                output: OcrOutput {
+                    blocks,
+                    text,
+                    qr_codes,
+                    engine: name,
+                },
+            })
+        }
+        Err(err) => Err(OcrFailure {
+            message: format!("{err:#}"),
+            recovery: crate::ocr_models::detect_recovery(options.backend),
+            qr_codes,
+        }),
+    }
+}
+
+fn detect_qr_from_source(source: &ImageSource) -> Vec<snapit_ocr::QrCode> {
+    match source {
+        ImageSource::Memory(img) => snapit_ocr::detect_qr(img),
+        ImageSource::Disk(_) => {
+            snapit_ocr::detect_qr_rows(source.width(), source.height(), |start, rows| {
+                source.read_rows(start, rows)
+            })
+            .unwrap_or_else(|err| {
+                log::warn!("qr (rows) failed: {err:#}");
+                Vec::new()
+            })
+        }
+    }
+}
+
+pub(crate) fn qr_payloads_text(qr_codes: &[snapit_ocr::QrCode]) -> String {
+    qr_codes
+        .iter()
+        .map(|qr| qr.payload.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn history_text_for_ocr(text: &str, qr_codes: &[snapit_ocr::QrCode]) -> String {
+    if !text.is_empty() {
+        text.to_string()
+    } else if !qr_codes.is_empty() {
+        qr_payloads_text(qr_codes)
+    } else {
+        String::new()
+    }
 }
 
 fn ocr_options(cx: &App) -> OcrOptions {
