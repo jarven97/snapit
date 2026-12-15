@@ -14,6 +14,9 @@ use crate::{OcrEngine, RgbaImage, TextBlock, TextBounds};
 
 const RPOCR_OK: c_int = 0;
 const RPOCR_MODEL_PPOCR: c_int = 1;
+const MAX_REC_PARALLELISM: c_int = 2;
+const MAX_REC_BATCH_SIZE: c_int = 1;
+const MAX_PREPROCESS_PARALLELISM: c_int = 2;
 
 #[repr(C)]
 struct RpocrOcr {
@@ -276,7 +279,7 @@ fn library_filename() -> &'static str {
 }
 
 /// Rust target triple matching `vendor/rapidocrlite/<triple>/`.
-fn vendor_target_dir() -> Option<&'static str> {
+pub(crate) fn vendor_target_dir() -> Option<&'static str> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         Some("aarch64-apple-darwin")
@@ -588,14 +591,7 @@ impl RapidOcrEngine {
         unsafe {
             (lib.options_init_ex)(&mut options, std::mem::size_of::<RpocrOptions>());
         }
-        options.model_type = RPOCR_MODEL_PPOCR;
-        if let Some(ref cls_path) = cls {
-            options.use_cls = 1;
-            options.cls_model = cls_path.as_ptr();
-        } else {
-            options.use_cls = 0;
-            options.cls_model = std::ptr::null();
-        }
+        configure_options(&mut options, cls.as_deref());
 
         let handle = unsafe { (lib.create)(det.as_ptr(), rec.as_ptr(), dict.as_ptr(), &options) };
         if handle.is_null() {
@@ -609,6 +605,22 @@ impl RapidOcrEngine {
     }
 }
 
+fn configure_options(options: &mut RpocrOptions, cls_path: Option<&CStr>) {
+    options.model_type = RPOCR_MODEL_PPOCR;
+    if let Some(cls_path) = cls_path {
+        options.use_cls = 1;
+        options.cls_model = cls_path.as_ptr();
+    } else {
+        options.use_cls = 0;
+        options.cls_model = std::ptr::null();
+    }
+    options.rec_parallelism = options.rec_parallelism.clamp(1, MAX_REC_PARALLELISM);
+    options.rec_batch_size = options.rec_batch_size.clamp(1, MAX_REC_BATCH_SIZE);
+    options.batch_preprocess_parallelism = options
+        .batch_preprocess_parallelism
+        .clamp(1, MAX_PREPROCESS_PARALLELISM);
+}
+
 fn path_to_cstring(path: &Path) -> Result<CString> {
     let text = path
         .to_str()
@@ -616,7 +628,7 @@ fn path_to_cstring(path: &Path) -> Result<CString> {
     CString::new(text).with_context(|| format!("model path contains NUL byte: {}", path.display()))
 }
 
-fn rgba_to_rgb(image: &RgbaImage) -> Vec<u8> {
+pub(crate) fn rgba_to_rgb(image: &RgbaImage) -> Vec<u8> {
     let raw = image.as_raw();
     let mut rgb = Vec::with_capacity((raw.len() / 4) * 3);
     for px in raw.as_chunks::<4>().0 {
@@ -627,19 +639,25 @@ fn rgba_to_rgb(image: &RgbaImage) -> Vec<u8> {
     rgb
 }
 
-impl OcrEngine for RapidOcrEngine {
-    fn name(&self) -> &'static str {
-        "RapidOCRLite"
-    }
-
-    fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
-        let width = i32::try_from(image.width()).context("image width exceeds i32")?;
-        let height = i32::try_from(image.height()).context("image height exceeds i32")?;
-        if width <= 0 || height <= 0 {
+impl RapidOcrEngine {
+    pub(crate) fn recognize_rgb(&self, width: u32, height: u32, rgb: &[u8]) -> Result<Vec<TextBlock>> {
+        if width == 0 || height == 0 {
             return Ok(Vec::new());
         }
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(3))
+            .context("image dimensions overflow RGB buffer size")?;
+        if rgb.len() != expected_len {
+            bail!(
+                "RGB buffer length mismatch: got {}, expected {} for {width}x{height}",
+                rgb.len(),
+                expected_len
+            );
+        }
+        let width = i32::try_from(width).context("image width exceeds i32")?;
+        let height = i32::try_from(height).context("image height exceeds i32")?;
 
-        let rgb = rgba_to_rgb(image);
         let input = RpocrImage {
             width,
             height,
@@ -698,90 +716,16 @@ impl OcrEngine for RapidOcrEngine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rgba_to_rgb_drops_alpha_in_row_major_order() {
-        let img = RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 128]).unwrap();
-        assert_eq!(rgba_to_rgb(&img), vec![10, 20, 30, 40, 50, 60]);
+impl OcrEngine for RapidOcrEngine {
+    fn name(&self) -> &'static str {
+        "RapidOCRLite"
     }
 
-    #[test]
-    fn model_discovery_matches_canonical_and_versioned_names() {
-        let dir = std::env::temp_dir().join(format!(
-            "snapit-rapidocr-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        std::fs::write(dir.join("ch_PP-OCRv5_det_infer.onnx"), b"").unwrap();
-        std::fs::write(dir.join("ch_PP-OCRv6_det_infer.onnx"), b"").unwrap();
-        std::fs::write(dir.join("ch_PP-OCRv6_rec_infer.onnx"), b"").unwrap();
-        std::fs::write(dir.join("ppocrv6_dict.txt"), b"a\nb\n").unwrap();
-
-        let models = RapidOcrModels::discover(&dir).unwrap();
-        assert_eq!(
-            models.det.file_name().unwrap().to_str().unwrap(),
-            "ch_PP-OCRv6_det_infer.onnx"
-        );
-        assert_eq!(
-            models.rec.file_name().unwrap().to_str().unwrap(),
-            "ch_PP-OCRv6_rec_infer.onnx"
-        );
-        assert_eq!(
-            models.dict.file_name().unwrap().to_str().unwrap(),
-            "ppocrv6_dict.txt"
-        );
-        assert!(models.cls.is_none());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bundled_library_loads_and_initializes_options_struct() {
-        let Some(triple) = vendor_target_dir() else {
-            return;
-        };
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/rapidocrlite")
-            .join(triple)
-            .join(library_filename());
-        assert!(
-            path.is_file(),
-            "expected vendored RapidOCRLite library at {}",
-            path.display()
-        );
-
-        let lib = RapidOcrLib::load_from(&path).expect("vendored library should load cleanly");
-        let mut options = unsafe { std::mem::zeroed::<RpocrOptions>() };
-        unsafe {
-            (lib.options_init_ex)(&mut options, std::mem::size_of::<RpocrOptions>());
-        }
-        assert_eq!(
-            options.struct_size as usize,
-            std::mem::size_of::<RpocrOptions>(),
-            "Rust RpocrOptions layout size must match C rpocr_options"
-        );
-        assert!(options.det_threshold > 0.0);
-        assert!(options.rec_height > 0);
-    }
-
-    #[test]
-    fn vendored_models_create_engine_and_run_recognize() {
-        let Some(_) = vendor_target_dir() else {
-            return;
-        };
-        let models_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/rapidocrlite/models");
-        let engine = RapidOcrEngine::from_dir(&models_dir)
-            .expect("vendored PP-OCRv6 models should initialize RapidOcrEngine");
-        let blank = RgbaImage::from_pixel(128, 48, image::Rgba([255, 255, 255, 255]));
-        let blocks = engine
-            .recognize(&blank)
-            .expect("recognize on blank image should succeed");
-        assert!(blocks.is_empty());
+    fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
+        self.recognize_rgb(image.width(), image.height(), &rgba_to_rgb(image))
     }
 }
+
+#[cfg(test)]
+#[path = "rapidocr_tests.rs"]
+mod tests;
