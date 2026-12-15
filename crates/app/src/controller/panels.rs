@@ -24,6 +24,26 @@ impl Controller {
         );
     }
 
+    pub(crate) fn open_image_editor_from_pin(
+        &mut self,
+        image: ImageSource,
+        hdr: Option<Arc<HdrImage>>,
+        scale: f32,
+        display_id: Option<gpui_kit::DisplayId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_image_editor_inner(
+            image,
+            hdr,
+            scale,
+            display_id,
+            Arc::new(Vec::new()),
+            false,
+            true,
+            cx,
+        );
+    }
+
     pub(crate) fn open_image_editor_from_history(
         &mut self,
         image: ImageSource,

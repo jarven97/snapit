@@ -365,12 +365,15 @@ impl Controller {
                     // Forget the slot: a closed panel must be recreated rather
                     // than "reactivated" through a handle that no longer has a
                     // window behind it.
-                    for slot in &mut controller.panels {
+                    for (panel, slot) in Panel::ALL.into_iter().zip(&mut controller.panels) {
                         if slot
                             .handle
                             .is_some_and(|handle| handle.window_id() == window_id)
                         {
                             slot.handle = None;
+                            if panel == Panel::Ocr {
+                                controller.ocr = OcrState::Idle;
+                            }
                         }
                     }
                     controller
