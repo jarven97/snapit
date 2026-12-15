@@ -25,11 +25,10 @@ snapit-ocr = { path = "crates/ocr" }
 snapit-store = { path = "crates/store" }
 
 # gpui-kit pins the exact GPUI snapshot it was released against; keep this exact.
-gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 anyhow = "1"
 futures = "0.3"
-thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

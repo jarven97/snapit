@@ -357,41 +357,47 @@ impl Controller {
             let view_controller = controller.clone();
             // Plain window: `gpui_kit::open_window` would paint the theme
             // background behind the bar's rounded corners.
-            let opened = cx
-                .open_window(options, |window, cx| {
-                    cx.new(|cx| RecordingBar::new(view_controller, window, cx))
-                })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open recording bar: {err:#}"));
-            let Ok(handle) = opened else {
-                controller.update(cx, |this, cx| {
-                    if this
-                        .recording
-                        .as_ref()
-                        .is_some_and(|active| active.id == recording_id)
-                    {
-                        this.cancel_recording(cx);
-                        this.fail(
-                            t!("controller.record_start_failed", error = "recording bar")
-                                .to_string(),
-                            cx,
-                        );
+            let task = cx.open_window(options, |window, cx| {
+                cx.new(|cx| RecordingBar::new(view_controller, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let opened = task
+                    .await
+                    .map(AnyWindowHandle::from)
+                    .inspect_err(|err| log::error!("failed to open recording bar: {err:#}"));
+                cx.update(|cx| {
+                    let Ok(handle) = opened else {
+                        controller.update(cx, |this, cx| {
+                            if this
+                                .recording
+                                .as_ref()
+                                .is_some_and(|active| active.id == recording_id)
+                            {
+                                this.cancel_recording(cx);
+                                this.fail(
+                                    t!("controller.record_start_failed", error = "recording bar")
+                                        .to_string(),
+                                    cx,
+                                );
+                            }
+                        });
+                        return;
+                    };
+                    let orphaned = controller.update(cx, |this, _| match this.recording.as_mut() {
+                        Some(active) if active.id == recording_id => {
+                            active.bar = Some(handle);
+                            false
+                        }
+                        _ => true,
+                    });
+                    if orphaned {
+                        handle
+                            .update(cx, |_, window, _| crate::overlay::close_window(window))
+                            .ok();
                     }
                 });
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.recording.as_mut() {
-                Some(active) if active.id == recording_id => {
-                    active.bar = Some(handle);
-                    false
-                }
-                _ => true,
-            });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
+            })
+            .detach();
         });
     }
 

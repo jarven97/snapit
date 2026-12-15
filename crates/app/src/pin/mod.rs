@@ -151,11 +151,15 @@ pub fn open(
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| PinView::new(captured, image, natural, zoom, scrollable, window, cx))
-    }) {
-        log::error!("failed to open pin window: {err:#}");
-    }
+    });
+    cx.spawn(async move |_| {
+        if let Err(err) = task.await {
+            log::error!("failed to open pin window: {err:#}");
+        }
+    })
+    .detach();
 }
 
 fn display_id_size(display_id: Option<DisplayId>, cx: &App) -> Size<Pixels> {

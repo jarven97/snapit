@@ -309,36 +309,45 @@ impl Controller {
         let controller = cx.entity();
         cx.defer(move |cx| {
             let view_controller = controller.clone();
-            let opened = cx
-                .open_window(options, |window, cx| {
-                    cx.new(|cx| ScrollBar::new(view_controller, window, cx))
-                })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open scroll bar: {err:#}"));
-            let Ok(handle) = opened else {
-                controller.update(cx, |this, cx| {
-                    if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
-                        this.cancel_scroll(cx);
-                        this.fail(
-                            t!("controller.scroll_start_failed", error = "scroll bar").to_string(),
-                            cx,
-                        );
+            let task = cx.open_window(options, |window, cx| {
+                cx.new(|cx| ScrollBar::new(view_controller, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let opened = task
+                    .await
+                    .map(AnyWindowHandle::from)
+                    .inspect_err(|err| log::error!("failed to open scroll bar: {err:#}"));
+                cx.update(|cx| {
+                    let Ok(handle) = opened else {
+                        controller.update(cx, |this, cx| {
+                            if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
+                                this.cancel_scroll(cx);
+                                this.fail(
+                                    t!("controller.scroll_start_failed", error = "scroll bar")
+                                        .to_string(),
+                                    cx,
+                                );
+                            }
+                        });
+                        return;
+                    };
+                    let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
+                        Some(active)
+                            if active.id == scroll_id && active.annotation_mode.is_none() =>
+                        {
+                            active.bar = Some(handle);
+                            false
+                        }
+                        _ => true,
+                    });
+                    if orphaned {
+                        handle
+                            .update(cx, |_, window, _| crate::overlay::close_window(window))
+                            .ok();
                     }
                 });
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
-                Some(active) if active.id == scroll_id && active.annotation_mode.is_none() => {
-                    active.bar = Some(handle);
-                    false
-                }
-                _ => true,
-            });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
+            })
+            .detach();
         });
     }
 
@@ -383,27 +392,33 @@ impl Controller {
                 ..Default::default()
             };
             let view_controller = controller.clone();
-            let opened = cx
-                .open_window(options, |window, cx| {
-                    cx.new(|cx| ScrollPreview::new(view_controller, window, cx))
-                })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open scroll preview: {err:#}"));
-            let Ok(handle) = opened else {
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
-                Some(active) if active.id == scroll_id && active.preview_visible => {
-                    active.preview = Some(handle);
-                    false
-                }
-                _ => true,
+            let task = cx.open_window(options, |window, cx| {
+                cx.new(|cx| ScrollPreview::new(view_controller, window, cx))
             });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
+            cx.spawn(async move |cx| {
+                let opened = task
+                    .await
+                    .map(AnyWindowHandle::from)
+                    .inspect_err(|err| log::error!("failed to open scroll preview: {err:#}"));
+                cx.update(|cx| {
+                    let Ok(handle) = opened else {
+                        return;
+                    };
+                    let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
+                        Some(active) if active.id == scroll_id && active.preview_visible => {
+                            active.preview = Some(handle);
+                            false
+                        }
+                        _ => true,
+                    });
+                    if orphaned {
+                        handle
+                            .update(cx, |_, window, _| crate::overlay::close_window(window))
+                            .ok();
+                    }
+                });
+            })
+            .detach();
         });
     }
 

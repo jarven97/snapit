@@ -96,7 +96,7 @@ pub fn open(
     initial_crop_mode: bool,
     already_recorded: bool,
     cx: &mut App,
-) -> anyhow::Result<AnyWindowHandle> {
+) -> Task<anyhow::Result<AnyWindowHandle>> {
     let window_size = size(px(920.), px(720.));
     let min_size = size(px(720.), px(520.));
     let options = WindowOptions {
@@ -109,7 +109,7 @@ pub fn open(
         display_id,
         ..TitleBar::window_options()
     };
-    let handle = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             ImageEditorView::new(
                 image,
@@ -122,9 +122,8 @@ pub fn open(
                 cx,
             )
         })
-    })?
-    .0;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| Ok(task.await?.0))
 }
 
 pub fn open_file(
