@@ -149,7 +149,7 @@ impl Controller {
                     #[cfg(target_os = "macos")]
                     crate::overlay::activate_app_single_window();
                     #[cfg(not(target_os = "macos"))]
-                    cx.activate(true);
+                    cx.update(|cx| cx.activate(true));
                 }
                 Err(err) => {
                     log::error!("failed to open watermark editor: {err:#}");
@@ -300,7 +300,7 @@ impl Controller {
                 #[cfg(target_os = "macos")]
                 crate::overlay::activate_app_single_window();
                 #[cfg(not(target_os = "macos"))]
-                cx.activate(true);
+                cx.update(|cx| cx.activate(true));
             })
             .detach();
         });
