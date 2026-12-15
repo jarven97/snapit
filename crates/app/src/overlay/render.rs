@@ -256,6 +256,7 @@ impl Render for OverlayView {
                     .update(cx, |session, cx| session.select_full(frame_ix, cx));
             }))
             .on_action(cx.listener(|this, _: &CopyColor, _, cx| this.copy_color(cx)))
+            .on_action(cx.listener(|this, _: &CycleColorFormat, _, cx| this.cycle_color_format(cx)))
             .on_key_down(cx.listener(Self::on_annotation_key))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

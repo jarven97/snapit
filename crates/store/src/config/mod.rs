@@ -47,15 +47,17 @@ pub enum ImageFormat {
     #[default]
     Png,
     Jpg,
+    Webp,
 }
 
 impl ImageFormat {
-    pub const ALL: [Self; 2] = [Self::Png, Self::Jpg];
+    pub const ALL: [Self; 3] = [Self::Png, Self::Jpg, Self::Webp];
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png => "png",
             Self::Jpg => "jpg",
+            Self::Webp => "webp",
         }
     }
 
@@ -63,6 +65,7 @@ impl ImageFormat {
         match value.to_ascii_lowercase().as_str() {
             "png" => Some(Self::Png),
             "jpg" | "jpeg" => Some(Self::Jpg),
+            "webp" => Some(Self::Webp),
             _ => None,
         }
     }
@@ -72,6 +75,153 @@ impl ImageFormat {
             .and_then(|ext| ext.to_str())
             .and_then(Self::parse)
     }
+}
+
+/// Output format used by the pre-selection loupe and `C` color copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorFormat {
+    #[default]
+    Hex,
+    Rgb,
+    Hsl,
+    Oklch,
+}
+
+impl ColorFormat {
+    pub const ALL: [Self; 4] = [Self::Hex, Self::Rgb, Self::Hsl, Self::Oklch];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hex => "hex",
+            Self::Rgb => "rgb",
+            Self::Hsl => "hsl",
+            Self::Oklch => "oklch",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hex => "HEX",
+            Self::Rgb => "RGB",
+            Self::Hsl => "HSL",
+            Self::Oklch => "OKLCH",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hex" => Some(Self::Hex),
+            "rgb" => Some(Self::Rgb),
+            "hsl" => Some(Self::Hsl),
+            "oklch" => Some(Self::Oklch),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Hex => Self::Rgb,
+            Self::Rgb => Self::Hsl,
+            Self::Hsl => Self::Oklch,
+            Self::Oklch => Self::Hex,
+        }
+    }
+
+    pub fn format_rgb(self, rgb: u32) -> String {
+        let r = (rgb >> 16) & 0xff;
+        let g = (rgb >> 8) & 0xff;
+        let b = rgb & 0xff;
+        match self {
+            Self::Hex => format!("#{rgb:06X}"),
+            Self::Rgb => format!("rgb({r}, {g}, {b})"),
+            Self::Hsl => {
+                let (h, s, l) = hsl_components(r, g, b);
+                format!("hsl({h}, {s}%, {l}%)")
+            }
+            Self::Oklch => format!("oklch({})", format_oklch_values(r, g, b)),
+        }
+    }
+
+    /// Compact value without the CSS function wrapper, for fixed-width loupe
+    /// display where the format label is shown separately.
+    pub fn format_compact_rgb(self, rgb: u32) -> String {
+        let r = (rgb >> 16) & 0xff;
+        let g = (rgb >> 8) & 0xff;
+        let b = rgb & 0xff;
+        match self {
+            Self::Hex => format!("#{rgb:06X}"),
+            Self::Rgb => format!("{r}, {g}, {b}"),
+            Self::Hsl => {
+                let (h, s, l) = hsl_components(r, g, b);
+                format!("{h}, {s}%, {l}%")
+            }
+            Self::Oklch => format_oklch_values(r, g, b),
+        }
+    }
+}
+
+fn hsl_components(r: u32, g: u32, b: u32) -> (u32, u32, u32) {
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let d = max - min;
+    let l = (max + min) * 0.5;
+    let (h, s) = if d < 1e-9 {
+        (0.0, 0.0)
+    } else {
+        let s = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+        let h_raw = if (max - rf).abs() < 1e-12 {
+            (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+        } else if (max - gf).abs() < 1e-12 {
+            (bf - rf) / d + 2.0
+        } else {
+            (rf - gf) / d + 4.0
+        };
+        (h_raw * 60.0, s)
+    };
+    let h_deg = (h.round() as u32) % 360;
+    let s_pct = (s * 100.0).round() as u32;
+    let l_pct = (l * 100.0).round() as u32;
+    (h_deg, s_pct, l_pct)
+}
+
+fn srgb_to_linear(channel: u32) -> f64 {
+    let v = channel as f64 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn format_oklch_values(r: u32, g: u32, b: u32) -> String {
+    let lr = srgb_to_linear(r);
+    let lg = srgb_to_linear(g);
+    let lb = srgb_to_linear(b);
+    let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+    let l_ = l.cbrt();
+    let m_ = m.cbrt();
+    let s_ = s.cbrt();
+    let ok_l = (0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_).clamp(0.0, 1.0);
+    let ok_a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+    let ok_b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+    let c = ok_a.hypot(ok_b);
+    let l_pct = ok_l * 100.0;
+    if c < 0.0001 {
+        return format!("{l_pct:.1}% 0 0");
+    }
+    let h = ok_b.atan2(ok_a).to_degrees().rem_euclid(360.0);
+    let h_display = if (h - 360.0).abs() < 0.05 { 0.0 } else { h };
+    format!("{l_pct:.1}% {c:.3} {h_display:.1}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +288,9 @@ pub struct CaptureConfig {
     /// Draw a soft drop shadow around the selection to separate it further
     /// from the dimmed background.
     pub selection_shadow: bool,
+    /// Color format shown in the loupe and copied with `C`.
+    #[serde(default)]
+    pub color_format: ColorFormat,
     /// Customizable screenshot toolbar layout.
     #[serde(default)]
     pub toolbar: crate::ToolbarConfig,
@@ -162,6 +315,7 @@ impl Default for CaptureConfig {
             element_snap: true,
             mask_opacity: 45,
             selection_shadow: true,
+            color_format: ColorFormat::Hex,
             toolbar: crate::ToolbarConfig::default(),
         }
     }

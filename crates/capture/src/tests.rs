@@ -36,6 +36,11 @@ fn public_image_saves_replace_existing_files_without_temporary_leftovers() {
     save_jpeg(&image, &jpeg, 90).unwrap();
     assert_eq!(image::open(&jpeg).unwrap().dimensions(), (2, 2));
 
+    let webp = dir.path().join("capture.webp");
+    std::fs::write(&webp, b"old webp").unwrap();
+    save_webp(&image, &webp).unwrap();
+    assert_eq!(image::open(&webp).unwrap().to_rgba8(), image);
+
     let hdr = hdr_pixels(&[[1.0, 1.0, 1.0]], 203.0);
     let hdr_path = dir.path().join("capture-hdr.png");
     std::fs::write(&hdr_path, b"old hdr").unwrap();
@@ -48,7 +53,7 @@ fn public_image_saves_replace_existing_files_without_temporary_leftovers() {
     assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
     assert_eq!(reader.info().color_type, png::ColorType::Rgb);
 
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
 }
 
 #[test]

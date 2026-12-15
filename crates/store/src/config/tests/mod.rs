@@ -528,3 +528,46 @@ fn ocr_engine_defaults_round_trips_and_sanitizes() {
     let invalid = Config::from_toml("[ocr]\nengine = \"tesseract\"\n").unwrap();
     assert_eq!(invalid.ocr.engine, "auto");
 }
+
+#[test]
+fn webp_image_format_and_color_format_round_trip() {
+    assert_eq!(ImageFormat::parse("WEBP"), Some(ImageFormat::Webp));
+    assert_eq!(ImageFormat::Webp.extension(), "webp");
+    assert_eq!(
+        ImageFormat::from_path(Path::new("/tmp/shot.webp")),
+        Some(ImageFormat::Webp)
+    );
+
+    assert_eq!(ColorFormat::Hex.next(), ColorFormat::Rgb);
+    assert_eq!(ColorFormat::Rgb.next(), ColorFormat::Hsl);
+    assert_eq!(ColorFormat::Hsl.next(), ColorFormat::Oklch);
+    assert_eq!(ColorFormat::Oklch.next(), ColorFormat::Hex);
+    assert_eq!(ColorFormat::parse("OKLCH"), Some(ColorFormat::Oklch));
+
+    assert_eq!(ColorFormat::Hex.format_rgb(0xFF8000), "#FF8000");
+    assert_eq!(ColorFormat::Rgb.format_rgb(0xFF8000), "rgb(255, 128, 0)");
+    assert_eq!(ColorFormat::Hsl.format_rgb(0xFF0000), "hsl(0, 100%, 50%)");
+    assert_eq!(ColorFormat::Hsl.format_rgb(0x808080), "hsl(0, 0%, 50%)");
+    assert_eq!(ColorFormat::Oklch.format_rgb(0x000000), "oklch(0.0% 0 0)");
+    assert_eq!(ColorFormat::Oklch.format_rgb(0xFFFFFF), "oklch(100.0% 0 0)");
+    let red_oklch = ColorFormat::Oklch.format_rgb(0xFF0000);
+    assert!(red_oklch.starts_with("oklch(62.8% "), "{red_oklch}");
+
+    assert_eq!(ColorFormat::Hex.format_compact_rgb(0xFF8000), "#FF8000");
+    assert_eq!(ColorFormat::Rgb.format_compact_rgb(0xFF8000), "255, 128, 0");
+    assert_eq!(ColorFormat::Hsl.format_compact_rgb(0xFF0000), "0, 100%, 50%");
+    assert_eq!(ColorFormat::Oklch.format_compact_rgb(0xFFFFFF), "100.0% 0 0");
+    assert!(
+        ColorFormat::Oklch
+            .format_compact_rgb(0xFF0000)
+            .starts_with("62.8% ")
+    );
+
+    let mut config = Config::default();
+    config.capture.image_format = ImageFormat::Webp;
+    config.capture.color_format = ColorFormat::Oklch;
+    let written = config.to_toml().unwrap();
+    let reopened = Config::from_toml(&written).unwrap();
+    assert_eq!(reopened.capture.image_format, ImageFormat::Webp);
+    assert_eq!(reopened.capture.color_format, ColorFormat::Oklch);
+}

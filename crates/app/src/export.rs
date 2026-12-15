@@ -337,36 +337,46 @@ impl ExportComposition {
         Err("failed to reserve a clipboard image file".to_string())
     }
 
-    pub fn write_jpeg(&self, path: &Path, quality: u8) -> std::result::Result<(), String> {
-        const MAX_JPEG_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+    fn with_bounded_sdr(
+        &self,
+        format_name: &str,
+        encode: impl FnOnce(&RgbaImage) -> anyhow::Result<()>,
+    ) -> std::result::Result<(), String> {
+        const MAX_IN_MEMORY_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
         let (width, height) = self.dimensions();
         let source_bytes = u64::from(width)
             .saturating_mul(u64::from(height))
             .saturating_mul(4);
-        if source_bytes > MAX_JPEG_SOURCE_BYTES {
-            return Err(
-                "JPEG export of this image exceeds the bounded in-memory encoder budget; save as PNG instead"
-                    .to_string(),
-            );
+        if source_bytes > MAX_IN_MEMORY_SOURCE_BYTES {
+            return Err(format!(
+                "{format_name} export of this image exceeds the bounded in-memory encoder budget; save as PNG instead"
+            ));
         }
         match self.result()?.as_ref() {
             ExportResult::Sdr(image) => match image.as_ref() {
-                ImageSource::Memory(image) => snapit_capture::save_jpeg(image, path, quality)
-                    .map_err(|error| format!("{error:#}")),
+                ImageSource::Memory(image) => {
+                    encode(image).map_err(|error| format!("{error:#}"))
+                }
                 ImageSource::Disk(image) => {
                     let rgba = image
                         .read_rows(0, height)
                         .map_err(|error| format!("{error:#}"))?;
-                    snapit_capture::save_jpeg(&rgba, path, quality)
-                        .map_err(|error| format!("{error:#}"))
+                    encode(&rgba).map_err(|error| format!("{error:#}"))
                 }
             },
             ExportResult::Hdr(export) => {
                 let preview = export.sdr_preview();
-                snapit_capture::save_jpeg(&preview, path, quality)
-                    .map_err(|error| format!("{error:#}"))
+                encode(&preview).map_err(|error| format!("{error:#}"))
             }
         }
+    }
+
+    pub fn write_jpeg(&self, path: &Path, quality: u8) -> std::result::Result<(), String> {
+        self.with_bounded_sdr("JPEG", |image| snapit_capture::save_jpeg(image, path, quality))
+    }
+
+    pub fn write_webp(&self, path: &Path) -> std::result::Result<(), String> {
+        self.with_bounded_sdr("WebP", |image| snapit_capture::save_webp(image, path))
     }
 
     pub fn png(&self) -> std::result::Result<Arc<Vec<u8>>, String> {
@@ -395,6 +405,10 @@ impl ExportResult {
 }
 
 impl HdrExport {
+    pub(crate) fn image(&self) -> &Arc<HdrImage> {
+        &self.image
+    }
+
     fn sdr_preview(&self) -> Arc<RgbaImage> {
         let mut cached = self
             .preview

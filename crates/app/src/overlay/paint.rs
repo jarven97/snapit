@@ -1,3 +1,5 @@
+use gpui_kit::base::StyledExt as _;
+
 use super::*;
 
 impl OverlayView {
@@ -16,10 +18,12 @@ impl OverlayView {
             .frame(self.frame_ix)?
             .color_sample(at, MAGNIFIER_CELLS)?;
         let theme = cx.theme();
+        let format = AppSettings::get(cx).capture.color_format;
+        let compact_color = format.format_compact_rgb(sample.center);
         let side = MAGNIFIER_CELLS as usize;
         let grid = MAGNIFIER_CELLS as f32 * MAGNIFIER_CELL;
         let card_w = grid + MAGNIFIER_PAD * 2.0 + 2.0;
-        let card_h = card_w + 26.0;
+        let card_h = grid + MAGNIFIER_PAD * 2.0 + 58.0;
         let mut left = at.x.as_f32() + MAGNIFIER_GAP;
         if left + card_w > viewport.size.width.as_f32() {
             left = at.x.as_f32() - MAGNIFIER_GAP - card_w;
@@ -52,6 +56,7 @@ impl OverlayView {
                 .absolute()
                 .left(px(left.max(0.0)))
                 .top(px(top.max(0.0)))
+                .w(px(card_w))
                 .p(px(MAGNIFIER_PAD))
                 .rounded(theme.radius)
                 .border_1()
@@ -89,26 +94,110 @@ impl OverlayView {
                 .child(
                     div()
                         .pt(px(5.0))
+                        .w(px(grid))
                         .flex()
-                        .items_center()
-                        .gap_1()
+                        .flex_col()
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .size(px(14.0))
-                                .rounded(px(3.0))
-                                .bg(rgb(sample.center))
-                                .border_1()
-                                .border_color(theme.border),
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .size(px(12.0))
+                                        .flex_none()
+                                        .rounded(px(3.0))
+                                        .bg(rgb(sample.center))
+                                        .border_1()
+                                        .border_color(theme.border),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .line_height(px(12.0))
+                                        .font_medium()
+                                        .whitespace_nowrap()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format.label()),
+                                ),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .w_full()
+                                .overflow_hidden()
+                                .text_size(px(11.0))
+                                .line_height(px(14.0))
+                                .font_medium()
+                                .whitespace_nowrap()
                                 .text_color(theme.popover_foreground)
-                                .child(format!("#{:06X}", sample.center)),
+                                .child(compact_color),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .text_size(px(10.0))
+                                .line_height(px(13.0))
+                                .whitespace_nowrap()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("overlay.color_format_hint").to_string()),
                         ),
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Copy the pixel under the cursor in the active color format (`C` before a selection).
+    pub(super) fn copy_color(&mut self, cx: &mut Context<Self>) {
+        if self.typing(cx) || self.selection_committed(cx) {
+            return;
+        }
+        let session = self.session.read(cx);
+        let Some(frame) = session.frame(self.frame_ix) else {
+            return;
+        };
+        let display = frame.display_bounds().size;
+        let position = self
+            .pointer
+            .or_else(|| {
+                session
+                    .committed_selection()
+                    .filter(|selection| selection.frame_ix() == self.frame_ix)
+                    .map(|selection| {
+                        let bounds = selection.bounds();
+                        point(
+                            bounds.origin.x + bounds.size.width / 2.0,
+                            bounds.origin.y + bounds.size.height / 2.0,
+                        )
+                    })
+            })
+            .unwrap_or_else(|| point(display.width / 2.0, display.height / 2.0));
+        let Some(sample) = frame.color_sample(position, 1) else {
+            return;
+        };
+        let formatted = AppSettings::get(cx)
+            .capture
+            .color_format
+            .format_rgb(sample.center);
+        cx.write_to_clipboard(ClipboardItem::new_string(formatted.clone()));
+        self.show_toast(t!("overlay.color_copied", color = formatted).to_string(), cx);
+    }
+
+    /// Cycle through `HEX -> RGB -> HSL -> OKLCH` (`Tab`).
+    pub(super) fn cycle_color_format(&mut self, cx: &mut Context<Self>) {
+        if self.typing(cx) || self.ocr.is_active() {
+            return;
+        }
+        let next = AppSettings::get(cx).capture.color_format.next();
+        AppSettings::update(cx, |config| config.capture.color_format = next);
+        if self.selection_committed(cx) {
+            self.show_toast(
+                t!("overlay.color_format_switched", format = next.label()).to_string(),
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     pub(super) fn render_mask(

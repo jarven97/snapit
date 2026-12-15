@@ -30,7 +30,9 @@ mod windows;
 pub use atomic::atomic_write;
 pub use disk_image::{DiskImage, cleanup_stale_disk_images};
 pub use elements::{ElementHit, ElementRole, accessibility_available, request_accessibility};
-pub use encode::{HdrPngCache, encode_png, encode_png_hdr, save_jpeg, save_png, save_png_hdr};
+pub use encode::{
+    HdrPngCache, encode_png, encode_png_hdr, save_jpeg, save_png, save_png_hdr, save_webp,
+};
 use encode::HDR_CICP;
 #[cfg(test)]
 use encode::{BT2020_FROM_SRGB, pq_lut, pq_sample};
