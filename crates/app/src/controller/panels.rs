@@ -79,7 +79,7 @@ impl Controller {
         // open it synchronously and handle failure before this update returns.
         // Deferring used to silently lose the image after teardown.
         self.pending_restore_app = None;
-        match crate::image_editor::open(
+        let task = crate::image_editor::open(
             image,
             hdr,
             scale,
@@ -88,27 +88,33 @@ impl Controller {
             initial_crop_mode,
             already_recorded,
             cx,
-        ) {
-            Ok(handle) => {
-                self.image_editors.push(handle);
-                self.sync_dock_visible(cx);
-                #[cfg(target_os = "macos")]
-                crate::overlay::activate_app_single_window();
-                #[cfg(not(target_os = "macos"))]
-                cx.activate(true);
-            }
-            Err(err) => {
-                log::error!("failed to open scroll editor: {err:#}");
-                self.fail(
-                    t!(
-                        "controller.scroll_failed",
-                        error = format!("editor: {err:#}")
-                    )
-                    .to_string(),
-                    cx,
-                );
-            }
-        }
+        );
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(handle) => {
+                    this.image_editors.push(handle);
+                    this.sync_dock_visible(cx);
+                    #[cfg(target_os = "macos")]
+                    crate::overlay::activate_app_single_window();
+                    #[cfg(not(target_os = "macos"))]
+                    cx.activate(true);
+                }
+                Err(err) => {
+                    log::error!("failed to open scroll editor: {err:#}");
+                    this.fail(
+                        t!(
+                            "controller.scroll_failed",
+                            error = format!("editor: {err:#}")
+                        )
+                        .to_string(),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn open_watermark_editor(
@@ -126,13 +132,14 @@ impl Controller {
                 prev.update(cx, |_, window, _| crate::overlay::close_window(window))
                     .ok();
             }
-            match crate::watermark_editor::open_window(
+            let task = crate::watermark_editor::open_window(
                 target,
                 template_id,
                 initial_preset,
                 display_id,
                 cx,
-            ) {
+            );
+            cx.spawn(async move |cx| match task.await {
                 Ok(handle) => {
                     controller.update(cx, |this, cx| {
                         this.pending_restore_app = None;
@@ -147,7 +154,8 @@ impl Controller {
                 Err(err) => {
                     log::error!("failed to open watermark editor: {err:#}");
                 }
-            }
+            })
+            .detach();
         });
     }
 
@@ -263,33 +271,38 @@ impl Controller {
                 cx.activate(true);
                 return;
             }
-            let opened = open_panel_window(
+            let task = open_panel_window(
                 panel,
                 controller.clone(),
                 display_id,
                 settings_page.unwrap_or_default(),
                 cx,
-            )
-            .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
-            .ok();
-            controller.update(cx, |this, cx| {
-                this.pending_restore_app = None;
-                let slot = &mut this.panels[panel as usize];
-                slot.pending = false;
-                if let Some((handle, settings_view)) = opened {
-                    slot.handle = Some(handle);
-                    if panel == Panel::Settings {
-                        this.settings_view = settings_view;
+            );
+            cx.spawn(async move |cx| {
+                let opened = task
+                    .await
+                    .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
+                    .ok();
+                controller.update(cx, |this, cx| {
+                    this.pending_restore_app = None;
+                    let slot = &mut this.panels[panel as usize];
+                    slot.pending = false;
+                    if let Some((handle, settings_view)) = opened {
+                        slot.handle = Some(handle);
+                        if panel == Panel::Settings {
+                            this.settings_view = settings_view;
+                        }
+                    } else {
+                        slot.handle = None;
                     }
-                } else {
-                    slot.handle = None;
-                }
-                this.sync_dock_visible(cx);
-            });
-            #[cfg(target_os = "macos")]
-            crate::overlay::activate_app_single_window();
-            #[cfg(not(target_os = "macos"))]
-            cx.activate(true);
+                    this.sync_dock_visible(cx);
+                });
+                #[cfg(target_os = "macos")]
+                crate::overlay::activate_app_single_window();
+                #[cfg(not(target_os = "macos"))]
+                cx.activate(true);
+            })
+            .detach();
         });
     }
 
@@ -301,7 +314,7 @@ fn open_panel_window(
     display_id: Option<gpui_kit::DisplayId>,
     initial_settings_page: SettingsPage,
     cx: &mut App,
-) -> Result<(AnyWindowHandle, Option<WeakEntity<SettingsView>>)> {
+) -> Task<Result<(AnyWindowHandle, Option<WeakEntity<SettingsView>>)>> {
     let (window_size, min_size) = match panel {
         Panel::Ocr => (size(px(760.), px(560.)), size(px(480.), px(360.))),
         Panel::Settings => (size(px(980.), px(660.)), size(px(760.), px(480.))),
@@ -327,42 +340,52 @@ fn open_panel_window(
         display_id,
         ..Default::default()
     };
-    let opened = match panel {
+    match panel {
         Panel::Ocr => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| OcrView::new(controller, window, cx))
-            })?
-            .0;
-            (handle, None)
+            });
+            cx.background_executor().spawn(async move {
+                let (handle, _) = task.await?;
+                Ok((handle, None))
+            })
         }
         Panel::Settings => {
-            let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| SettingsView::new_with_page(initial_settings_page, window, cx))
-            })?;
-            (handle, Some(view.downgrade()))
+            });
+            cx.background_executor().spawn(async move {
+                let (handle, view) = task.await?;
+                Ok((handle, Some(view.downgrade())))
+            })
         }
         Panel::History => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| HistoryView::new(window, cx))
-            })?
-            .0;
-            (handle, None)
+            });
+            cx.background_executor().spawn(async move {
+                let (handle, _) = task.await?;
+                Ok((handle, None))
+            })
         }
         Panel::Permissions => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| PermissionView::new(controller, window, cx))
-            })?
-            .0;
-            (handle, None)
+            });
+            cx.background_executor().spawn(async move {
+                let (handle, _) = task.await?;
+                Ok((handle, None))
+            })
         }
         Panel::Update => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| UpdateView::new(window, cx))
-            })?
-            .0;
-            (handle, None)
+            });
+            cx.background_executor().spawn(async move {
+                let (handle, _) = task.await?;
+                Ok((handle, None))
+            })
         }
-    };
-    Ok(opened)
+    }
 }
 

@@ -242,16 +242,13 @@ impl Controller {
                     }
                     None => {
                         let opening = Instant::now();
-                        if let Some(session) = this.open_overlays(intent, Some(frames), cx) {
+                        if this.open_overlays(intent, Some(frames), cx).is_some() {
                             let opened = opening.elapsed();
-                            let activating = Instant::now();
-                            this.activate_overlays(&session, cx);
                             log::info!(
                                 target: "timing",
-                                "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opened in {:.1} ms, activated in {:.1} ms",
+                                "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opening in {:.1} ms",
                                 ms(frozen),
                                 ms(opened),
-                                ms(activating.elapsed())
                             );
                         }
                     }
@@ -330,7 +327,7 @@ impl Controller {
             this.handle_command(*command, cx)
         });
 
-        let mut overlays = Vec::with_capacity(displays.len());
+        let mut pending = Vec::with_capacity(displays.len());
         for (slot, placed) in session.read(cx).slots().to_vec().into_iter().enumerate() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(placed.bounds())),
@@ -347,35 +344,76 @@ impl Controller {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };
-            let session = session.clone();
-            match gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| OverlayView::new(session, slot, window, cx))
-            }) {
-                Ok((window, view)) => {
-                    #[cfg(target_os = "macos")]
-                    if warmed {
-                        window
-                            .update(cx, |_, window, cx| crate::overlay::pre_place(window, cx))
-                            .ok();
-                    }
-                    overlays.push(OverlayWindow { slot, window, view });
-                }
-                Err(err) => log::error!("failed to open overlay window: {err:#}"),
-            }
+            let session_for_view = session.clone();
+            pending.push((
+                slot,
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| OverlayView::new(session_for_view, slot, window, cx))
+                }),
+            ));
         }
 
-        if overlays.is_empty() {
-            self.busy = None;
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
-            self.retire_log_operation();
-            return None;
-        }
+        let slot_count = pending.len();
         self.selection = Some(ActiveSelection {
             session: session.clone(),
-            overlays,
+            overlays: Vec::new(),
             _subscription: subscription,
         });
         cx.notify();
+
+        let watched = session.clone();
+        cx.spawn(async move |this, cx| {
+            let mut overlays = Vec::with_capacity(slot_count);
+            for (slot, task) in pending {
+                match task.await {
+                    Ok((window, view)) => {
+                        #[cfg(target_os = "macos")]
+                        if warmed {
+                            window
+                                .update(cx, |_, window, cx| crate::overlay::pre_place(window, cx))
+                                .ok();
+                        }
+                        overlays.push(OverlayWindow { slot, window, view });
+                    }
+                    Err(err) => log::error!("failed to open overlay window: {err:#}"),
+                }
+            }
+            this.update(cx, |this, cx| {
+                let still_active = this
+                    .selection
+                    .as_ref()
+                    .is_some_and(|active| active.session == watched);
+                if !still_active {
+                    for overlay in overlays {
+                        overlay
+                            .window
+                            .update(cx, |_, window, _| crate::overlay::close_window(window))
+                            .ok();
+                    }
+                    return;
+                }
+                if overlays.is_empty() {
+                    this.selection = None;
+                    this.busy = None;
+                    this.fail(t!("controller.overlay_failed").to_string(), cx);
+                    this.retire_log_operation();
+                    return;
+                }
+                if let Some(active) = this.selection.as_mut() {
+                    active.overlays = overlays;
+                }
+                let has_frames = {
+                    let sess = watched.read(cx);
+                    (0..slot_count).any(|slot| sess.frame(slot).is_some())
+                };
+                if has_frames {
+                    this.activate_overlays(&watched, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         Some(session)
     }
 
@@ -386,11 +424,11 @@ impl Controller {
         frames: Vec<session::CapturedFrame>,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self
+        let Some((session, ready)) = self
             .selection
             .as_ref()
             .filter(|active| &active.session == session)
-            .map(|active| active.session.clone())
+            .map(|active| (active.session.clone(), !active.overlays.is_empty()))
         else {
             return;
         };
@@ -398,7 +436,9 @@ impl Controller {
         session.update(cx, |session, cx| session.set_frames(frames, cx));
         let set_frames = filling.elapsed();
         let activating = Instant::now();
-        self.activate_overlays(&session, cx);
+        if ready {
+            self.activate_overlays(&session, cx);
+        }
         log::info!(
             target: "timing",
             "overlays: set_frames {:.1} ms, activate call {:.1} ms",

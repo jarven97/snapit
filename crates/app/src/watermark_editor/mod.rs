@@ -668,7 +668,7 @@ pub(crate) fn open_window(
     initial_preset: WatermarkPreset,
     display_id: Option<DisplayId>,
     cx: &mut App,
-) -> anyhow::Result<AnyWindowHandle> {
+) -> Task<anyhow::Result<AnyWindowHandle>> {
     let watermark = AppSettings::get(cx).watermark.clone();
     let preset = template_id
         .as_ref()
@@ -698,10 +698,9 @@ pub(crate) fn open_window(
         display_id,
         ..Default::default()
     };
-    let handle = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| WatermarkEditor::new(target, template_id, fallback_name, preset, window, cx))
-    })?
-    .0;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| Ok(task.await?.0))
 }
 
