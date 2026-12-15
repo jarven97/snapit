@@ -14,6 +14,12 @@ extern crate rust_i18n;
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod annotate;
+#[cfg(target_os = "macos")]
+mod allocator;
+
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: allocator::LargeMmapAlloc = allocator::LargeMmapAlloc;
 mod appearance;
 mod assets;
 mod autostart;
@@ -93,6 +99,16 @@ pub(crate) fn install_menus(cx: &mut gpui_kit::App) {
 fn main() {
     #[cfg(target_os = "windows")]
     updater::run_update_installer_helper();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == snapit_ocr::RAPIDOCR_WORKER_ARG)
+    {
+        if let Err(err) = snapit_ocr::run_rapidocr_worker() {
+            eprintln!("rapidocr worker error: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let launch_request = instance::LaunchRequest::from_args(&args);
     // `--background` is still accepted for launch-at-login; tray-only either way.

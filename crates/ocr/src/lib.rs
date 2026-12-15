@@ -11,6 +11,7 @@ mod merge;
 mod qr;
 mod rapidocr;
 mod rapidocr_models;
+mod rapidocr_worker;
 #[cfg(target_os = "macos")]
 mod vision;
 mod windows_ocr;
@@ -22,6 +23,7 @@ pub use rapidocr_models::{
     RapidOcrFileSpec, RapidOcrManifest, RapidOcrModelStatus, expected_rapidocr_manifest,
     rapidocr_model_status, verify_rapidocr_dir_sha256, version_is_at_least,
 };
+pub use rapidocr_worker::{RAPIDOCR_WORKER_ARG, RapidOcrSubprocessEngine, run_rapidocr_worker};
 #[cfg(target_os = "macos")]
 pub use vision::VisionEngine;
 pub use windows_ocr::WindowsOcrEngine;
