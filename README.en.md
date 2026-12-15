@@ -22,14 +22,14 @@ SnapIt is a lightweight native screenshot tool for macOS and Windows, built in R
 
 ## Features
 
-- **Multi-monitor & smart selection**: freezes all displays and highlights windows or UI elements under the cursor (scroll wheel cycles containers); press `F` for full current display, `C` to copy pixel color (`#RRGGBB`), or hold `Shift` for multi-region capture (same-display PNG composite or cross-display vertical stitch).
-- **Annotations & free edit**: 9 annotation tools — rectangle, arrow, line, pen, mosaic/blur, text, numbered step, spotlight, and loupe — plus `E` to open the free-crop & zoom editor and drag-and-drop toolbar customization in **Settings → Capture**.
+- **Multi-monitor & smart selection**: freezes all displays and highlights windows or UI elements under the cursor (scroll wheel cycles containers); press `F` for full current display, `C` to copy pixel color (`Tab` switches HEX / RGB / HSL / OKLCH), or hold `Shift` for multi-region capture (same-display PNG composite or cross-display vertical stitch).
+- **Annotations & free edit**: 9 annotation tools — rectangle, arrow, line, pen, mosaic/blur, text, numbered step, spotlight, and loupe — plus `E` to open the free-crop & zoom editor, PNG / JPEG / WebP save formats, and drag-and-drop toolbar customization in **Settings → Capture**.
 - **Bidirectional scrolling capture**: manual wheel stitching up or down plus adaptive auto-scroll, automatically deduplicating sticky headers/footers and extending static sidebars; annotate mid-capture, toggle live preview, or crop in the long-image editor.
 - **Region recording (GIF / APNG / MP4)**: captures only the selected region while excluding SnapIt's own windows (no audio or webcam); supports pause/resume, `Esc` discard, 22 mouse click effects, and hardware-encoded MP4 with HDR10 (HEVC Main10).
-- **HDR stills & always-on-top pins**: preserves 16-bit PQ PNGs with cICP metadata on HDR displays; pin multiple zoomable, translucent captures on screen (long captures open as scrollable tiled pins).
-- **OCR & QR recognition**: in-place selection OCR and results panel powered by Apple Vision (macOS), Windows.Media.Ocr (Windows), or downloadable RapidOCRLite (PP-OCRv6); decodes QR codes during OCR with hover-only Copy/Link pills (confirming external `http(s)` links) and guided RapidOCRLite fallback recovery.
+- **HDR stills & always-on-top pins**: preserves 16-bit PQ PNGs with cICP metadata on HDR displays; pin multiple zoomable, translucent captures on screen with right-click OCR and Edit & Annotate (long captures open as scrollable tiled pins).
+- **OCR & QR recognition**: in-place OCR across selection, editor, and pins plus a results panel, powered by Apple Vision (macOS), Windows.Media.Ocr (Windows), or downloadable RapidOCRLite (PP-OCRv6); decodes QR codes during OCR with hover-only Copy/Link pills (confirming external `http(s)` links) and guided RapidOCRLite fallback recovery.
 - **Templated watermarks**: 3-pane visual designer mixing multi-line dynamic text (`{date}` / `{time}` / `{datetime}` / `{year}`) and images; assign templates independently to screenshots, animations, and videos (all off by default).
-- **History & native polish**: auto-saves outputs with count-based pruning; follows system light/dark themes in English and Simplified Chinese, with a SHA-256 verified built-in updater.
+- **History & native polish**: auto-saves outputs with full-text search across OCR text, filenames, and dates plus count-based pruning; follows system light/dark themes in English and Simplified Chinese, with a SHA-256 verified built-in updater.
 
 ## Screenshots
 
@@ -90,7 +90,7 @@ Grab the package for your platform from [GitHub Releases](https://github.com/jar
 
 | Context | Action | Shortcut |
 | --- | --- | --- |
-| Capture overlay | Fullscreen / Pick color / Multi-region | `F` / `C` / Hold `Shift` + click or drag |
+| Capture overlay | Fullscreen / Pick color / Cycle format / Multi-region | `F` / `C` / `Tab` / Hold `Shift` + click or drag |
 | Capture overlay | Copy / Save / Open editor / Undo / Cancel | `Enter` or `⌘C` (`Ctrl+C`) / `⌘S` (`Ctrl+S`) / `E` / `⌘Z` (`Ctrl+Z`) / `Esc` |
 | Scrolling capture | Toggle auto-scroll / Finish & copy / Save / Edit / Discard | `Space` / `Enter` / `⌘S` (`Ctrl+S`) / `E` / `Esc` |
 | Recording | Pause or resume / Stop & save / Cancel & discard | `Space` / `Enter` / `Esc` |
@@ -131,7 +131,7 @@ cargo run -p snapit                                     # Start tray app (--capt
 
 ```
 crates/
-├── capture   # Multi-monitor capture, window/element enumeration, crop & PNG/JPEG/HDR encoding
+├── capture   # Multi-monitor capture, window/element enumeration, crop & PNG/JPEG/WebP/HDR encoding
 ├── recorder  # Live region capture, GIF / APNG / H.264 / HEVC Main10 encoding & click effects
 ├── scroll    # Bidirectional stitcher, sticky bar detection, wheel injection & tiled preview
 ├── ocr       # Apple Vision / Windows.Media.Ocr / RapidOCRLite + pure-Rust QR decoder
