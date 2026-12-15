@@ -18,6 +18,7 @@ pub fn apply_theme(preference: ThemePreference, window: Option<&mut Window>, cx:
         ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
         ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
+    Theme::update(cx, |theme| theme.focus_ring = false);
 }
 
 /// Re-sync the `System` theme when the OS appearance of `window` changes.
@@ -25,6 +26,7 @@ pub fn follow_system_theme(window: &Window) -> Subscription {
     window.observe_window_appearance(|window, cx| {
         if AppSettings::get(cx).general.theme == ThemePreference::System {
             Theme::sync_system_appearance(Some(window), cx);
+            Theme::update(cx, |theme| theme.focus_ring = false);
         }
     })
 }
