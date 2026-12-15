@@ -76,6 +76,21 @@ pub fn save_jpeg(image: &RgbaImage, path: &Path, quality: u8) -> Result<()> {
     .with_context(|| format!("failed to save {}", path.display()))
 }
 
+/// Lossless RGBA WebP save.
+pub fn save_webp(image: &RgbaImage, path: &Path) -> Result<()> {
+    atomic_write(path, |writer| {
+        image::codecs::webp::WebPEncoder::new_lossless(writer)
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .context("failed to encode WebP")
+    })
+    .with_context(|| format!("failed to save {}", path.display()))
+}
+
 /// HDR stills are BT.2020 primaries with the PQ transfer function, written as
 /// 16-bit RGB. The cICP chunk carries `(primaries, transfer, matrix, full
 /// range)`; PNG has no matrix stage, so it is 0 (identity / RGB).

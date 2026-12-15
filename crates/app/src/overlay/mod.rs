@@ -104,7 +104,8 @@ actions!(
         RedoAnnotations,
         ClearAnnotations,
         SelectFullScreen,
-        CopyColor
+        CopyColor,
+        CycleColorFormat
     ]
 );
 
@@ -116,6 +117,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", ConfirmSelection, Some(CONTEXT)),
         KeyBinding::new("f", SelectFullScreen, Some(CONTEXT)),
         KeyBinding::new("c", CopyColor, Some(CONTEXT)),
+        KeyBinding::new("tab", CycleColorFormat, Some(CONTEXT)),
         KeyBinding::new("e", EditSelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("c"), CopySelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SaveSelection, Some(CONTEXT)),
@@ -735,39 +737,6 @@ impl OverlayView {
     /// copy/save/undo, Delete, Esc) keeps working on the finished selection.
     pub(super) fn selection_committed(&self, cx: &App) -> bool {
         self.session.read(cx).committed_selection().is_some()
-    }
-
-    /// Copy the pixel under the cursor as `#RRGGBB` (`C` before a selection).
-    pub(super) fn copy_color(&mut self, cx: &mut Context<Self>) {
-        if self.typing(cx) || self.selection_committed(cx) {
-            return;
-        }
-        let session = self.session.read(cx);
-        let Some(frame) = session.frame(self.frame_ix) else {
-            return;
-        };
-        let display = frame.display_bounds().size;
-        let position = self
-            .pointer
-            .or_else(|| {
-                session
-                    .committed_selection()
-                    .filter(|selection| selection.frame_ix() == self.frame_ix)
-                    .map(|selection| {
-                        let bounds = selection.bounds();
-                        point(
-                            bounds.origin.x + bounds.size.width / 2.0,
-                            bounds.origin.y + bounds.size.height / 2.0,
-                        )
-                    })
-            })
-            .unwrap_or_else(|| point(display.width / 2.0, display.height / 2.0));
-        let Some(sample) = frame.color_sample(position, 1) else {
-            return;
-        };
-        let hex = format!("#{:06X}", sample.center);
-        cx.write_to_clipboard(ClipboardItem::new_string(hex.clone()));
-        self.show_toast(t!("overlay.color_copied", color = hex).to_string(), cx);
     }
 
     /// Show a short-lived message on this overlay. A newer toast resets the

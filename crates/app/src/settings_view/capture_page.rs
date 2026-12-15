@@ -10,7 +10,7 @@ use gpui_kit::{
     App, Axis, Entity, ParentElement as _, PathPromptOptions, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
-use snapit_store::{Config, ImageFormat};
+use snapit_store::{ColorFormat, Config, ImageFormat};
 
 use crate::{controller, settings::AppSettings};
 
@@ -71,7 +71,11 @@ impl SettingsView {
                         SettingItem::new(
                             t!("settings.image_format").to_string(),
                             SettingField::dropdown(
-                                vec![("png".into(), "PNG".into()), ("jpg".into(), "JPG".into())],
+                                vec![
+                                    ("png".into(), "PNG".into()),
+                                    ("jpg".into(), "JPG".into()),
+                                    ("webp".into(), "WebP".into()),
+                                ],
                                 |cx: &App| {
                                     AppSettings::get(cx).capture.image_format.extension().into()
                                 },
@@ -168,6 +172,27 @@ impl SettingsView {
                             .default_value(defaults.capture.selection_shadow),
                         )
                         .description(t!("settings.selection_shadow.desc").to_string()),
+                        SettingItem::new(
+                            t!("settings.color_format").to_string(),
+                            SettingField::dropdown(
+                                ColorFormat::ALL
+                                    .into_iter()
+                                    .map(|fmt| (fmt.as_str().into(), fmt.label().into()))
+                                    .collect(),
+                                |cx: &App| {
+                                    AppSettings::get(cx).capture.color_format.as_str().into()
+                                },
+                                |value: SharedString, cx: &mut App| {
+                                    if let Some(format) = ColorFormat::parse(&value) {
+                                        AppSettings::update(cx, |config| {
+                                            config.capture.color_format = format
+                                        });
+                                    }
+                                },
+                            )
+                            .default_value(defaults.capture.color_format.as_str()),
+                        )
+                        .description(t!("settings.color_format.desc").to_string()),
                     ]),
             )
             .group(self.toolbar_group(view))
