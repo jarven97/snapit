@@ -30,6 +30,10 @@ impl Controller {
             return;
         }
         let options = ocr_options(cx);
+        if options.backend == snapit_ocr::OcrBackend::RapidOcr {
+            log::info!("ocr: skipping startup prewarm for RapidOCRLite (on-demand subprocess)");
+            return;
+        }
         let revision = self.ocr_engine_revision;
         cx.spawn(async move |this, cx| {
             let engine = cx
@@ -391,6 +395,7 @@ impl Controller {
                         (SaveFormat::Png, true) => "HDR PNG (16-bit + cICP)",
                         (SaveFormat::Png, false) => "SDR PNG (8-bit)",
                         (SaveFormat::Jpg, _) => "JPEG (8-bit)",
+                        (SaveFormat::Webp, _) => "WebP (8-bit lossless)",
                     };
                     log::info!("save branch: {branch} hdr_available={hdr_available}");
                     let result = match (format, hdr_available) {
@@ -400,6 +405,9 @@ impl Controller {
                         (SaveFormat::Jpg, _) => composition
                             .write_jpeg(&path, quality)
                             .map_err(anyhow::Error::msg),
+                        (SaveFormat::Webp, _) => {
+                            composition.write_webp(&path).map_err(anyhow::Error::msg)
+                        }
                     };
                     log::info!(
                         "save result: {} ({:.1} ms) {}",
@@ -644,6 +652,47 @@ struct OcrJobOutcome {
     output: OcrOutput,
 }
 
+type OcrTextRun = (Option<Arc<dyn OcrEngine>>, &'static str, Vec<snapit_ocr::TextBlock>);
+
+fn run_ocr_text(
+    clean_sdr: &ImageSource,
+    cached_engine: Option<Arc<dyn OcrEngine>>,
+    options: &OcrOptions,
+) -> Result<OcrTextRun> {
+    let run_rows = |engine: &dyn OcrEngine| {
+        snapit_ocr::recognize_rows(engine, clean_sdr.width(), clean_sdr.height(), |start, rows| {
+            clean_sdr.read_rows(start, rows)
+        })
+    };
+    let use_subprocess = match options.backend {
+        snapit_ocr::OcrBackend::RapidOcr => true,
+        #[cfg(not(target_os = "macos"))]
+        snapit_ocr::OcrBackend::Auto if cached_engine.is_none() => {
+            let system = options.clone().with_backend(snapit_ocr::OcrBackend::System);
+            match snapit_ocr::engine_with(&system) {
+                Ok(engine) => {
+                    let engine: Arc<dyn OcrEngine> = Arc::from(engine);
+                    return Ok((Some(engine.clone()), engine.name(), run_rows(engine.as_ref())?));
+                }
+                Err(err) => {
+                    log::warn!("system OCR unavailable ({err:#}); falling back to RapidOCRLite subprocess");
+                    true
+                }
+            }
+        }
+        _ => false,
+    };
+    if use_subprocess {
+        let engine = snapit_ocr::RapidOcrSubprocessEngine::spawn_current_exe()?;
+        return Ok((None, engine.name(), run_rows(&engine)?));
+    }
+    let engine = match cached_engine {
+        Some(engine) => engine,
+        None => Arc::from(snapit_ocr::engine_with(options)?),
+    };
+    Ok((Some(engine.clone()), engine.name(), run_rows(engine.as_ref())?))
+}
+
 fn run_ocr_and_qr_job(
     clean_sdr: &ImageSource,
     cached_engine: Option<Arc<dyn OcrEngine>>,
@@ -651,29 +700,16 @@ fn run_ocr_and_qr_job(
 ) -> std::result::Result<OcrJobOutcome, OcrFailure> {
     let (text_res, qr_codes) = std::thread::scope(|scope| {
         let qr_handle = scope.spawn(|| detect_qr_from_source(clean_sdr));
-        let text_res: Result<(Arc<dyn OcrEngine>, Vec<snapit_ocr::TextBlock>)> = (|| {
-            let engine: Arc<dyn OcrEngine> = match cached_engine {
-                Some(engine) => engine,
-                None => Arc::from(snapit_ocr::engine_with(options)?),
-            };
-            let blocks = snapit_ocr::recognize_rows(
-                engine.as_ref(),
-                clean_sdr.width(),
-                clean_sdr.height(),
-                |start, rows| clean_sdr.read_rows(start, rows),
-            )?;
-            Ok((engine, blocks))
-        })();
+        let text_res = run_ocr_text(clean_sdr, cached_engine, options);
         let qr_codes = qr_handle.join().unwrap_or_default();
         (text_res, qr_codes)
     });
 
     match text_res {
-        Ok((engine, blocks)) => {
-            let name = engine.name();
+        Ok((engine, name, blocks)) => {
             let text = snapit_ocr::blocks_to_text(&blocks);
             Ok(OcrJobOutcome {
-                engine: Some(engine),
+                engine,
                 output: OcrOutput {
                     blocks,
                     text,
@@ -706,11 +742,7 @@ fn detect_qr_from_source(source: &ImageSource) -> Vec<snapit_ocr::QrCode> {
 }
 
 pub(crate) fn qr_payloads_text(qr_codes: &[snapit_ocr::QrCode]) -> String {
-    qr_codes
-        .iter()
-        .map(|qr| qr.payload.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+    qr_codes.iter().map(|qr| qr.payload.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 fn history_text_for_ocr(text: &str, qr_codes: &[snapit_ocr::QrCode]) -> String {
@@ -736,32 +768,15 @@ async fn await_path<E: std::fmt::Display>(
     this: &WeakEntity<Controller>,
     cx: &mut AsyncApp,
 ) -> Option<PathBuf> {
-    match prompt.await {
-        Ok(Ok(path)) => path,
-        Ok(Err(err)) => {
-            this.update(cx, |this, cx| {
-                this.fail(
-                    t!("controller.save_dialog_failed", error = format!("{err:#}")).to_string(),
-                    cx,
-                )
-            })
-            .ok();
-            None
-        }
-        Err(err) => {
-            this.update(cx, |this, cx| {
-                this.fail(
-                    t!(
-                        "controller.save_dialog_failed",
-                        error = format!("dialog channel closed: {err}")
-                    )
-                    .to_string(),
-                    cx,
-                )
-            })
-            .ok();
-            None
-        }
-    }
+    let error = match prompt.await {
+        Ok(Ok(path)) => return path,
+        Ok(Err(err)) => format!("{err:#}"),
+        Err(err) => format!("dialog channel closed: {err}"),
+    };
+    this.update(cx, |this, cx| {
+        this.fail(t!("controller.save_dialog_failed", error = error).to_string(), cx);
+    })
+    .ok();
+    None
 }
 

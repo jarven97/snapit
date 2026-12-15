@@ -3,33 +3,35 @@
 use std::{
     cell::Cell,
     collections::{HashMap, hash_map::Entry},
-    fs::File,
-    io::{Read as _, Seek as _, SeekFrom},
     ops::Range,
-    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
-use anyhow::{Context as _, Result, bail};
 use gpui_kit::component::{
     ActiveTheme as _, native_menu::NativeMenu, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, canvas, div, img,
-    prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels, Render, RenderImage,
+    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, actions, canvas, div, img, prelude::FluentBuilder as _, px, size,
 };
 
-use snapit_capture::{DiskImage, ImageSource};
+use snapit_capture::ImageSource;
 
 use crate::controller::{Captured, Controller};
 use crate::export::{ExportComposition, ExportResult};
+use crate::ocr_view::inline::InlineOcrSession;
 
+mod io;
+mod ocr;
 mod tiles;
+pub use io::open_file;
+pub(crate) use io::{open_file_with_hdr, png_has_hdr_cicp};
 use tiles::*;
 
 const CONTEXT: &str = "SnapItPin";
@@ -42,14 +44,14 @@ const MIN_SIDE: f32 = 24.;
 actions!(
     snapit_pin,
     [
-        ClosePin, CopyPin, SavePin, ZoomIn, ZoomOut, ResetZoom, Opacity100, Opacity80, Opacity60,
-        Opacity40
+        EscapePin, ClosePin, CopyPin, CopyPinImage, SavePin, EditPin, RecognizePin, ZoomIn,
+        ZoomOut, ResetZoom, Opacity100, Opacity80, Opacity60, Opacity40
     ]
 );
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("escape", ClosePin, Some(CONTEXT)),
+        KeyBinding::new("escape", EscapePin, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("w"), ClosePin, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("c"), CopyPin, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SavePin, Some(CONTEXT)),
@@ -164,99 +166,6 @@ fn display_id_size(display_id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
         .unwrap_or_else(|| size(px(1440.), px(900.)))
 }
 
-/// Pin an image file, e.g. from history. The history index carries the HDR bit,
-/// while callers that only have a path retain the old metadata-based detection.
-pub fn open_file(path: PathBuf, scale: f32, cx: &mut App) {
-    open_file_inner(path, scale, None, cx);
-}
-
-pub(crate) fn open_file_with_hdr(path: PathBuf, scale: f32, hdr: bool, cx: &mut App) {
-    open_file_inner(path, scale, Some(hdr), cx);
-}
-
-fn open_file_inner(path: PathBuf, scale: f32, hdr: Option<bool>, cx: &mut App) {
-    let load = cx.background_spawn(async move {
-        let context = || t!("pin.read_failed", path = path.display()).to_string();
-        let hdr = match hdr {
-            Some(hdr) => hdr,
-            None => png_has_hdr_cicp(&path).with_context(context)?,
-        };
-        if hdr {
-            let png = Arc::new(std::fs::read(&path).with_context(context)?);
-            match snapit_capture::decode_hdr_png_preview(&png) {
-                Ok(Some(preview)) => {
-                    log::info!(
-                        "pin history: HDR PNG -> SDR preview {}x{}",
-                        preview.width(),
-                        preview.height()
-                    );
-                    let preview = Arc::new(preview);
-                    let captured = Captured::frozen(png, preview.clone(), scale, true);
-                    let image = Arc::new(ImageSource::Memory(preview));
-                    Ok((captured, image))
-                }
-                Ok(None) => load_disk_pin(&path, scale).with_context(context),
-                Err(err) => Err(err).with_context(context),
-            }
-        } else {
-            load_disk_pin(&path, scale).with_context(context)
-        }
-    });
-    cx.spawn(async move |cx| {
-        let loaded = load.await;
-        cx.update(|cx| match loaded {
-            Ok((captured, image)) => open(captured, image, None, cx),
-            Err(err) => Controller::global(cx)
-                .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
-        })
-    })
-    .detach();
-}
-
-fn load_disk_pin(path: &Path, scale: f32) -> Result<(Captured, Arc<ImageSource>)> {
-    let disk = Arc::new(DiskImage::from_png(path)?);
-    log::info!(
-        "pin history: SDR PNG -> disk image {}x{}",
-        disk.width(),
-        disk.height()
-    );
-    let image = Arc::new(ImageSource::Disk(disk));
-    let captured = Captured::from_parts(image.clone(), None, scale, None, Default::default());
-    Ok((captured, image))
-}
-
-/// Inspect only PNG metadata so ordinary history files never need to be read
-/// into memory merely to discover whether they use SnapIt's HDR cICP profile.
-pub(crate) fn png_has_hdr_cicp(path: &Path) -> Result<bool> {
-    let mut file = File::open(path)?;
-    let mut signature = [0u8; 8];
-    file.read_exact(&mut signature)?;
-    if signature != [137, 80, 78, 71, 13, 10, 26, 10] {
-        bail!("invalid PNG signature");
-    }
-    loop {
-        let mut header = [0u8; 8];
-        file.read_exact(&mut header)
-            .context("PNG ended before its chunk header")?;
-        let len = u32::from_be_bytes(header[..4].try_into().expect("four bytes"));
-        let kind = &header[4..];
-        if kind == b"cICP" {
-            if len != 4 {
-                return Ok(false);
-            }
-            let mut cicp = [0u8; 4];
-            file.read_exact(&mut cicp)?;
-            let mut crc = [0u8; 4];
-            file.read_exact(&mut crc)?;
-            return Ok(cicp == [9, 16, 0, 1]);
-        }
-        if kind == b"IDAT" || kind == b"IEND" {
-            return Ok(false);
-        }
-        file.seek(SeekFrom::Current(i64::from(len) + 4))?;
-    }
-}
-
 fn scaled(natural: Size<Pixels>, zoom: f32) -> Size<Pixels> {
     size(
         (natural.width * zoom).max(px(MIN_SIDE)),
@@ -277,6 +186,9 @@ pub struct PinView {
     tile_worker_active: bool,
     requested_tile_range: Rc<Cell<Option<(usize, usize)>>>,
     viewport_geometry: Rc<Cell<Option<(f32, Pixels)>>>,
+    content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    ocr: InlineOcrSession,
+    toast: Option<(SharedString, Instant)>,
     natural: Size<Pixels>,
     zoom: f32,
     opacity: f32,
@@ -322,6 +234,9 @@ impl PinView {
             tile_worker_active: false,
             requested_tile_range: Rc::new(Cell::new(None)),
             viewport_geometry: Rc::new(Cell::new(None)),
+            content_bounds: Rc::new(Cell::new(None)),
+            ocr: InlineOcrSession::default(),
+            toast: None,
             natural,
             zoom,
             opacity: 1.0,
@@ -518,6 +433,10 @@ impl PinView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        if self.inline_ocr_mouse_down(event.position, event.modifiers, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.click_count >= 2 {
             crate::overlay::close_window(window);
         } else {
@@ -525,6 +444,29 @@ impl PinView {
             crate::recording_bar::native_drag(window);
             #[cfg(not(target_os = "windows"))]
             window.start_window_move();
+        }
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = event.pressed_button == Some(MouseButton::Left);
+        if self.inline_ocr_mouse_move(event.position, pressed, cx) && pressed {
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_mouse_up(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_ocr_mouse_up(cx) {
+            cx.stop_propagation();
         }
     }
 
@@ -536,9 +478,16 @@ impl PinView {
     ) {
         self.focus_handle.focus(window, cx);
         let opacity = |percent: u8| (self.opacity * 100.).round() as u8 == percent;
+        let ocr_label = if self.ocr.is_active() {
+            t!("pin.exit_ocr").to_string()
+        } else {
+            t!("pin.ocr").to_string()
+        };
         NativeMenu::new()
-            .menu(t!("pin.copy").to_string(), Box::new(CopyPin))
+            .menu(t!("pin.copy").to_string(), Box::new(CopyPinImage))
             .menu(t!("pin.save").to_string(), Box::new(SavePin))
+            .menu(t!("pin.edit").to_string(), Box::new(EditPin))
+            .menu(ocr_label, Box::new(RecognizePin))
             .separator()
             .submenu(
                 t!("pin.opacity").to_string(),
@@ -580,7 +529,7 @@ impl PinView {
         }
     }
 
-    fn copy(&mut self, _: &CopyPin, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy_image(&mut self, cx: &mut Context<Self>) {
         let captured = self.captured.clone();
         Controller::global(cx).update(cx, |controller, cx| controller.copy_image(captured, cx));
     }
@@ -588,6 +537,23 @@ impl PinView {
     fn save(&mut self, _: &SavePin, _: &mut Window, cx: &mut Context<Self>) {
         let captured = self.captured.clone();
         Controller::global(cx).update(cx, |controller, cx| controller.save_image(captured, cx));
+    }
+
+    fn edit(&mut self, _: &EditPin, window: &mut Window, cx: &mut Context<Self>) {
+        self.exit_inline_ocr(cx);
+        let image = self.image.as_ref().clone();
+        let hdr = match self.captured.composition.result().ok().as_deref() {
+            Some(ExportResult::Hdr(hdr)) => Some(hdr.image().clone()),
+            _ => self.captured.composition.hdr_source().cloned(),
+        };
+        let scale = self.captured.scale;
+        let display_id = window.display(cx).map(|d| d.id());
+        crate::overlay::close_window(window);
+        cx.defer(move |cx| {
+            Controller::global(cx).update(cx, |controller, cx| {
+                controller.open_image_editor_from_pin(image, hdr, scale, display_id, cx);
+            });
+        });
     }
 }
 
@@ -631,8 +597,16 @@ impl Render for PinView {
         };
 
         let viewport_geometry = self.viewport_geometry.clone();
+        let content_bounds = self.content_bounds.clone();
         let scroll_handle = self.scroll_handle.clone();
         let scrollable = self.scrollable;
+        let ocr_overlay = self
+            .ocr
+            .is_active()
+            .then(|| self.render_inline_ocr_overlay(content_w, content_h, &theme, cx))
+            .flatten();
+        let ocr_bar = self.render_inline_ocr_bar(&theme, cx);
+        let toast = self.render_toast(&theme);
         let retry_label = t!("permission.recheck").to_string();
         let error_elements = |range: Range<usize>| {
             range
@@ -679,19 +653,24 @@ impl Render for PinView {
         };
         let geometry = || {
             let viewport_geometry = viewport_geometry.clone();
+            let content_bounds = content_bounds.clone();
             let scroll_handle = scroll_handle.clone();
-            div().absolute().inset_0().child(canvas(
-                move |bounds, _, _cx| {
-                    let viewport = scroll_handle.bounds();
-                    let visible_top = if scrollable {
-                        (viewport.top() - bounds.top()).as_f32()
-                    } else {
-                        0.0
-                    };
-                    viewport_geometry.set(Some((visible_top, scroll_handle.offset().y)));
-                },
-                |_, _, _, _| {},
-            ))
+            div().absolute().inset_0().child(
+                canvas(
+                    move |bounds, _, _cx| {
+                        content_bounds.set(Some(bounds));
+                        let viewport = scroll_handle.bounds();
+                        let visible_top = if scrollable {
+                            (viewport.top() - bounds.top()).as_f32()
+                        } else {
+                            0.0
+                        };
+                        viewport_geometry.set(Some((visible_top, scroll_handle.offset().y)));
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            )
         };
 
         div()
@@ -704,29 +683,49 @@ impl Render for PinView {
                 this.rounded(px(self.corner_radius)).overflow_hidden()
             })
             .opacity(self.opacity)
-            .cursor_move()
+            .when(self.ocr.is_active(), |this| this.cursor_default())
+            .when(!self.ocr.is_active(), |this| this.cursor_move())
+            .on_action(cx.listener(|this, _: &EscapePin, window, cx| {
+                if this.ocr.is_active() {
+                    this.exit_inline_ocr(cx);
+                } else {
+                    crate::overlay::close_window(window);
+                }
+            }))
             .on_action(
                 cx.listener(|_, _: &ClosePin, window, _| crate::overlay::close_window(window)),
             )
-            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &CopyPin, _, cx| {
+                if this.ocr.is_active() {
+                    this.copy_inline_ocr_text(cx);
+                } else {
+                    this.copy_image(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyPinImage, _, cx| this.copy_image(cx)))
             .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                this.set_zoom(this.zoom * 1.25, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                this.set_zoom(this.zoom / 1.25, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &ResetZoom, window, cx| this.set_zoom(1.0, window, cx)),
-            )
+            .on_action(cx.listener(Self::edit))
+            .on_action(cx.listener(|this, _: &RecognizePin, _, cx| this.toggle_inline_ocr(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.set_zoom(this.zoom * 1.25, w, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.set_zoom(this.zoom / 1.25, w, cx)))
+            .on_action(cx.listener(|this, _: &ResetZoom, w, cx| this.set_zoom(1.0, w, cx)))
             .on_action(cx.listener(|this, _: &Opacity100, _, cx| this.set_opacity(1.0, cx)))
             .on_action(cx.listener(|this, _: &Opacity80, _, cx| this.set_opacity(0.8, cx)))
             .on_action(cx.listener(|this, _: &Opacity60, _, cx| this.set_opacity(0.6, cx)))
             .on_action(cx.listener(|this, _: &Opacity40, _, cx| this.set_opacity(0.4, cx)))
+            .on_key_down(cx.listener(|this, event, _, cx| this.inline_ocr_key_down(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
+                if this.ocr.clear_hover() {
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
-            .when(self.scrollable, |this| {
+            .child(if self.scrollable {
                 let content = div()
                     .id("pin-content")
                     .relative()
@@ -734,34 +733,35 @@ impl Render for PinView {
                     .h(content_h)
                     .children(tile_elements(render_range.clone()))
                     .child(geometry())
-                    .children(error_elements(render_range.clone()));
-                this.child(
-                    div()
-                        .id("pin-scroll-wrap")
-                        .size_full()
-                        .relative()
-                        .child(
-                            div()
-                                .id("pin-scroll")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll_handle)
-                                .child(content),
-                        )
-                        .vertical_scrollbar(&self.scroll_handle),
-                )
+                    .when_some(ocr_overlay, |this, overlay| this.child(overlay))
+                    .children(error_elements(render_range));
+                div()
+                    .id("pin-scroll-wrap")
+                    .size_full()
+                    .relative()
+                    .child(
+                        div()
+                            .id("pin-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(content),
+                    )
+                    .vertical_scrollbar(&self.scroll_handle)
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .children(tile_elements(render_range.clone()))
+                    .child(geometry())
+                    .when_some(ocr_overlay, |this, overlay| this.child(overlay))
+                    .children(error_elements(render_range))
+                    .into_any_element()
             })
-            .when(!self.scrollable, |this| {
-                this.child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .overflow_hidden()
-                        .children(tile_elements(render_range.clone()))
-                        .child(geometry())
-                        .children(error_elements(render_range.clone())),
-                )
-            })
+            .when_some(ocr_bar, |this, bar| this.child(bar))
+            .when_some(toast, |this, toast| this.child(toast))
             .when_some(self.tile_layout_error.as_ref(), |this, error| {
                 this.child(
                     div()

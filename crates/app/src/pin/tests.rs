@@ -103,3 +103,24 @@ fn pin_cache_drops_tiles_outside_the_visible_range() {
     ids.sort_unstable();
     assert_eq!(ids, vec![1, 2]);
 }
+
+#[test]
+fn local_content_coords_tracks_zoom_and_scroll_bounds() {
+    use gpui_kit::point;
+    let bounds = Bounds::new(point(px(10.0), px(-120.0)), size(px(300.0), px(900.0)));
+    assert_eq!(
+        ocr::local_content_coords(point(px(60.0), px(30.0)), bounds),
+        Some((50.0, 150.0, 300.0, 900.0, true))
+    );
+    assert_eq!(
+        ocr::local_content_coords(point(px(320.0), px(30.0)), bounds),
+        Some((310.0, 150.0, 300.0, 900.0, false))
+    );
+    assert_eq!(
+        ocr::local_content_coords(
+            point(px(10.0), px(10.0)),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(0.0), px(100.0)))
+        ),
+        None
+    );
+}
