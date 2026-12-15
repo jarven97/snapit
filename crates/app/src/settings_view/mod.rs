@@ -21,8 +21,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, ElementId, Entity, FocusHandle, Hsla, IntoElement,
-    Keystroke, Modifiers, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, WeakEntity, Window, div,
+    Keystroke, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
+    Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _,
     prelude::{InteractiveElement as _, StatefulInteractiveElement as _},
     px, rgb,
@@ -412,7 +412,7 @@ impl SettingsView {
 pub(super) fn hotkey_recorder(
     view: &Entity<SettingsView>,
     action: HotkeyAction,
-    options: &RenderOptions,
+    _options: &RenderOptions,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let ix = action as usize;
@@ -435,41 +435,45 @@ pub(super) fn hotkey_recorder(
     let click_view = view.clone();
     let keys_view = view.clone();
     let clear_view = view.clone();
+    let group_name: SharedString = format!("hotkey-recorder-{ix}").into();
 
-    h_flex()
-        .gap_1()
+    div()
+        .id(ElementId::named_usize("hotkey-record", ix))
+        .group(group_name.clone())
+        .track_focus(&focus)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .h(px(32.))
+        .min_w(px(150.))
+        .px_2()
+        .rounded_md()
+        .border_1()
+        .border_color(match (error, recording) {
+            (true, _) => theme.danger,
+            (false, true) => theme.ring,
+            (false, false) => theme.border,
+        })
+        .bg(if recording {
+            theme.selection
+        } else {
+            theme.background
+        })
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            click_view.update(cx, |view, cx| view.toggle_recording(action, window, cx))
+        })
+        .on_modifiers_changed(move |event, _, cx| {
+            let modifiers = event.modifiers;
+            keys_view.update(cx, |view, cx| {
+                view.held_modifiers_changed(action, modifiers, cx)
+            })
+        })
         .child(
-            div()
-                .id(ElementId::named_usize("hotkey-record", ix))
-                .track_focus(&focus)
-                .flex()
+            h_flex()
                 .items_center()
                 .gap_1()
-                .h(px(32.))
-                .min_w(px(150.))
-                .px_2()
-                .rounded_md()
-                .border_1()
-                .border_color(match (error, recording) {
-                    (true, _) => theme.danger,
-                    (false, true) => theme.ring,
-                    (false, false) => theme.border,
-                })
-                .bg(if recording {
-                    theme.selection
-                } else {
-                    theme.background
-                })
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    click_view.update(cx, |view, cx| view.toggle_recording(action, window, cx))
-                })
-                .on_modifiers_changed(move |event, _, cx| {
-                    let modifiers = event.modifiers;
-                    keys_view.update(cx, |view, cx| {
-                        view.held_modifiers_changed(action, modifiers, cx)
-                    })
-                })
                 .when(caps.is_empty(), |this| {
                     this.child(div().text_sm().text_color(theme.muted_foreground).child(
                         if recording {
@@ -483,14 +487,21 @@ pub(super) fn hotkey_recorder(
         )
         .when(!recording && !binding.trim().is_empty(), |this| {
             this.child(
-                Button::new(ElementId::named_usize("hotkey-clear", ix))
-                    .ghost()
-                    .with_size(options.size())
-                    .icon(Icon::new(IconName::CircleX))
-                    .tooltip(t!("settings.hotkey.clear").to_string())
-                    .on_click(move |_, _, cx| {
-                        clear_view.update(cx, |view, cx| view.commit(action, String::new(), cx))
-                    }),
+                div()
+                    .opacity(0.0)
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(ElementId::named_usize("hotkey-clear", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::CircleX))
+                            .tooltip(t!("settings.hotkey.clear").to_string())
+                            .on_click(move |_, _, cx| {
+                                clear_view
+                                    .update(cx, |view, cx| view.commit(action, String::new(), cx))
+                            }),
+                    ),
             )
         })
 }
