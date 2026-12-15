@@ -1,6 +1,7 @@
 //! Browse past captures: re-copy, pin, reveal, delete, clear.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -8,17 +9,19 @@ use std::{
 use chrono::Local;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
+    input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
+    RetainAllImageCache, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, UniformListScrollHandle, Window, div, img,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use snapit_store::{EntryKind, HistoryEntry};
 
@@ -63,8 +66,12 @@ impl HistoryFilter {
 pub struct HistoryView {
     store: Entity<HistoryStore>,
     filter: HistoryFilter,
+    search_input: Entity<InputState>,
+    search_query: String,
     cached_generation: Option<u64>,
     cached_entries: Arc<Vec<HistoryEntry>>,
+    scroll_handle: UniformListScrollHandle,
+    image_cache: Entity<RetainAllImageCache>,
     copy_serial: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -72,16 +79,32 @@ pub struct HistoryView {
 impl HistoryView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = HistoryStore::global(cx);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("history.search.placeholder").to_string())
+        });
+        let search_subscription = cx.subscribe(&search_input, |this, input, event, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            this.search_query = input.read(cx).value().to_string();
+            this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        });
         Self {
             _subscriptions: vec![
+                search_subscription,
                 cx.observe(&store, |_, _, cx| cx.notify()),
                 cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
                 appearance::follow_system_theme(window),
             ],
             store,
             filter: HistoryFilter::default(),
+            search_input,
+            search_query: String::new(),
             cached_generation: None,
             cached_entries: Arc::new(Vec::new()),
+            scroll_handle: UniformListScrollHandle::new(),
+            image_cache: RetainAllImageCache::new(cx),
             copy_serial: 0,
         }
     }
@@ -189,21 +212,52 @@ impl HistoryView {
 
     fn render_filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.filter;
-        h_flex().gap_1().children(HistoryFilter::ALL.map(|filter| {
-            let selected = current == filter;
-            Button::new(SharedString::from(format!("history-filter-{filter:?}")))
-                .small()
-                .label(filter.label())
-                .with_variant(if selected {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.filter = filter;
-                    cx.notify();
-                }))
-        }))
+        h_flex()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(h_flex().gap_1().children(HistoryFilter::ALL.map(|filter| {
+                let selected = current == filter;
+                Button::new(SharedString::from(format!("history-filter-{filter:?}")))
+                    .small()
+                    .label(filter.label())
+                    .with_variant(if selected {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = filter;
+                        this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    }))
+            })))
+            .child(
+                div().flex_1().max_w(px(280.)).child(
+                    Input::new(&self.search_input)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small()),
+                ),
+            )
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let primary = if cfg!(target_os = "macos") {
+            stroke.modifiers.platform
+        } else {
+            stroke.modifiers.control
+        };
+        if primary && !stroke.modifiers.alt && !stroke.modifiers.shift && stroke.key.as_str() == "f"
+        {
+            self.search_input.read(cx).focus_handle(cx).focus(window, cx);
+            cx.stop_propagation();
+        } else if stroke.key.as_str() == "escape" && !self.search_query.is_empty() {
+            self.search_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            cx.stop_propagation();
+        }
     }
 
     fn copy_image(&mut self, path: PathBuf, kind: EntryKind, cx: &mut Context<Self>) {
@@ -247,11 +301,7 @@ impl HistoryView {
         let store = self.store.read(cx);
         let file = store.file_path(entry);
         let thumbnail = store.thumbnail_path(entry);
-        let created = entry
-            .created_at
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
+        let created = format_local_timestamp(entry);
         let details = format!(
             "{} × {} · {}",
             entry.width,
@@ -259,10 +309,6 @@ impl HistoryView {
             format_bytes(entry.bytes)
         );
         let kind = entry.kind;
-        let ocr_preview = entry
-            .ocr_text
-            .as_deref()
-            .map(|text| text.lines().next().unwrap_or_default().to_string());
         let id = SharedString::from(entry.id.clone());
         let hover = theme.list_hover;
         let (pin_path, pin_scale) = store.pin_source(entry);
@@ -275,7 +321,7 @@ impl HistoryView {
         // its children's, which makes stop_propagation unreliable here).
         let open_file = file.clone();
         let open_details = file.clone();
-        h_flex()
+        let card = h_flex()
             .id(SharedString::from(format!("history-{id}")))
             .gap_3()
             .p_2()
@@ -294,7 +340,12 @@ impl HistoryView {
                     .bg(theme.muted)
                     .cursor_pointer()
                     .on_click(move |_, _, _| open_with_system(&open_file))
-                    .child(img(thumbnail).size_full().object_fit(ObjectFit::Contain)),
+                    .child(
+                        img(thumbnail)
+                            .image_cache(&self.image_cache)
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
             )
             .child(
                 v_flex()
@@ -327,16 +378,7 @@ impl HistoryView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(details),
-                    )
-                    .when_some(ocr_preview, |this, preview| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(preview),
-                        )
-                    }),
+                    ),
             )
             .child(
                 h_flex()
@@ -418,8 +460,8 @@ impl HistoryView {
                                 this.store.update(cx, |store, cx| store.remove(&id, cx))
                             })),
                     ),
-            )
-            .into_any_element()
+            );
+        div().w_full().pb_2().child(card).into_any_element()
     }
 }
 
@@ -481,21 +523,37 @@ fn copy_file_to_clipboard(path: &Path, window: &mut Window, cx: &mut App) {
 impl Render for HistoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self.filter;
-        let (count, bytes, error) = {
+        let tokens = parse_search_tokens(&self.search_query);
+        let (matching, bytes, error) = {
             let store = self.store.read(cx);
             if self.cached_generation != Some(store.generation()) {
                 self.cached_entries = Arc::new(store.entries().cloned().collect());
                 self.cached_generation = Some(store.generation());
             }
-            let entries = self
+            let matching: Vec<usize> = self
                 .cached_entries
                 .iter()
-                .filter(|entry| filter.matches(entry.kind));
-            let count = entries.clone().count();
-            let bytes = entries.map(|entry| entry.bytes).sum();
+                .enumerate()
+                .filter_map(|(ix, entry)| {
+                    (filter.matches(entry.kind)
+                        && (tokens.is_empty()
+                            || entry_matches_tokens(
+                                entry,
+                                &format_local_timestamp(entry),
+                                &tokens,
+                            )))
+                    .then_some(ix)
+                })
+                .collect();
+            let bytes = matching
+                .iter()
+                .map(|&ix| self.cached_entries[ix].bytes)
+                .sum();
             let error = store.error().map(str::to_string);
-            (count, bytes, error)
+            (matching, bytes, error)
         };
+        let count = matching.len();
+        let entries = self.cached_entries.clone();
         let theme = cx.theme();
         let (background, foreground, muted, danger) = (
             theme.background,
@@ -512,36 +570,48 @@ impl Render for HistoryView {
                 .justify_center()
                 .text_sm()
                 .text_color(muted)
-                .child(if filter == HistoryFilter::All {
+                .child(if !tokens.is_empty() {
+                    t!("history.empty.search").to_string()
+                } else if filter == HistoryFilter::All {
                     t!("history.empty").to_string()
                 } else {
                     t!("history.empty.filtered").to_string()
                 })
                 .into_any_element()
         } else {
-            v_flex()
-                // Key the scroll container by filter so switching tabs starts
-                // at the top instead of keeping an offset from a longer list.
-                .id(SharedString::from(format!("history-list-{filter:?}")))
+            div()
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .gap_2()
-                .children(
-                    self.cached_entries
-                        .iter()
-                        .filter(|entry| filter.matches(entry.kind))
-                        .map(|entry| self.render_entry(entry, cx)),
+                .child(
+                    // Key the virtualized list by filter so switching tabs resets
+                    // the scroll offset without keeping an older tab's offset.
+                    uniform_list(
+                        SharedString::from(format!("history-list-{filter:?}")),
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            range
+                                .filter_map(|ix| matching.get(ix).copied())
+                                .filter_map(|entry_ix| entries.get(entry_ix))
+                                .map(|entry| this.render_entry(entry, cx))
+                                .collect()
+                        }),
+                    )
+                    .size_full()
+                    .track_scroll(&self.scroll_handle),
                 )
-                .overflow_y_scrollbar()
+                .vertical_scrollbar(&self.scroll_handle)
                 .into_any_element()
         };
 
         v_flex()
+            .id("history-view")
             .size_full()
             .p_4()
             .gap_3()
             .bg(background)
             .text_color(foreground)
+            .on_key_down(cx.listener(Self::on_key_down))
             .child(self.render_header(count, bytes, cx))
             .child(self.render_filter_bar(cx))
             .when_some(error, |this, error| {
@@ -553,5 +623,91 @@ impl Render for HistoryView {
                 )
             })
             .child(body)
+    }
+}
+
+fn format_local_timestamp(entry: &HistoryEntry) -> String {
+    entry
+        .created_at
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+fn parse_search_tokens(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|token| token.to_lowercase())
+        .collect()
+}
+
+fn entry_matches_tokens(entry: &HistoryEntry, created_local: &str, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let kind = match entry.kind {
+        EntryKind::Png => "png",
+        EntryKind::Gif => "gif",
+        EntryKind::Apng => "apng",
+        EntryKind::Mp4 => "mp4",
+    };
+    let file_lower = entry.file.to_lowercase();
+    let created_lower = created_local.to_lowercase();
+    let ocr_lower = entry.ocr_text.as_deref().map(str::to_lowercase);
+    tokens.iter().all(|token| {
+        ocr_lower
+            .as_ref()
+            .is_some_and(|text| text.contains(token.as_str()))
+            || file_lower.contains(token.as_str())
+            || created_lower.contains(token.as_str())
+            || kind.contains(token.as_str())
+            || (entry.hdr && "hdr".contains(token.as_str()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone as _, Utc};
+
+    fn sample_entry(file: &str, kind: EntryKind, ocr_text: Option<&str>, hdr: bool) -> HistoryEntry {
+        let json = serde_json::json!({
+            "id": "entry-1",
+            "kind": kind,
+            "created_at": Utc.with_ymd_and_hms(2026, 12, 15, 8, 30, 0).unwrap(),
+            "file": file,
+            "width": 1280,
+            "height": 720,
+            "bytes": 4096,
+            "ocr_text": ocr_text,
+            "hdr": hdr,
+        });
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn search_tokens_match_ocr_filename_date_kind_and_hdr() {
+        let entry = sample_entry(
+            "shot-2026.png",
+            EntryKind::Png,
+            Some("Invoice #42\nHello Rust\nTotal $19.00"),
+            true,
+        );
+        assert!(entry_matches_tokens(&entry, "2026-12-15 16:30:00", &[]));
+        assert!(entry_matches_tokens(
+            &entry,
+            "2026-12-15 16:30:00",
+            &parse_search_tokens("hello hdr 2026-12-15")
+        ));
+        assert!(entry_matches_tokens(
+            &entry,
+            "2026-12-15 16:30:00",
+            &parse_search_tokens("shot png")
+        ));
+        assert!(!entry_matches_tokens(
+            &entry,
+            "2026-12-15 16:30:00",
+            &parse_search_tokens("hello python")
+        ));
     }
 }
