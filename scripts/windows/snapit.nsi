@@ -1,4 +1,4 @@
-; SnapIt installer, all users (Program Files). Compiled by
+﻿; SnapIt installer, all users (Program Files). Compiled by
 ; scripts/bundle-windows.sh:
 ;   makensis -DVERSION=.. -DVERSIONQUAD=.. -DBIN=.. -DICON=.. -DOUT=.. snapit.nsi
 
