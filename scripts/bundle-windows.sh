@@ -418,6 +418,7 @@ if is_windows_host; then
 fi
 NSIS_ARGS=(
   "$(makensis_flag V2)"
+  "$(makensis_flag INPUTCHARSET)" "UTF8"
   "$(makensis_flag "DVERSION=$VERSION")"
   "$(makensis_flag "DVERSIONQUAD=$(version_quad "$VERSION")")"
   "$(makensis_flag "DBIN=$(native_path "$STAGE/SnapIt.exe")")"
