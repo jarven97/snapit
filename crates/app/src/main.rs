@@ -178,6 +178,7 @@ fn main() {
         watermark_editor::init(cx);
         scroll_bar::init(cx);
         image_editor::init(cx);
+        ocr_view::text_panel_window::init(cx);
 
         cx.bind_keys([
             KeyBinding::new(shortcut!("q"), Quit, None),

@@ -8,7 +8,7 @@ use gpui_kit::component::{
     setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage},
 };
 use gpui_kit::{App, Axis, Entity, ParentElement as _, SharedString, Styled as _, div, px};
-use snapit_store::{Config, HistoryConfig, Hotkeys, RecordingConfig, ThemePreference};
+use snapit_store::{Config, HistoryConfig, Hotkeys, OcrConfig, RecordingConfig, ThemePreference};
 
 use crate::{
     controller::{Controller, Panel},
@@ -342,6 +342,7 @@ impl SettingsView {
     }
 
     pub(super) fn ocr_page(&self) -> SettingPage {
+        let defaults = OcrConfig::default();
         let mut engine_options: Vec<(SharedString, SharedString)> =
             vec![("auto".into(), t!("settings.ocr_engine.auto").to_string().into())];
         if cfg!(target_os = "macos") {
@@ -615,6 +616,19 @@ impl SettingsView {
                             }),
                         )
                         .description(t!("settings.ocr_models.desc").to_string()),
+                        SettingItem::new(
+                            t!("settings.ocr_auto_open_text_panel").to_string(),
+                            SettingField::switch(
+                                |cx: &App| AppSettings::get(cx).ocr.auto_open_text_panel,
+                                |value: bool, cx: &mut App| {
+                                    AppSettings::update(cx, |config| {
+                                        config.ocr.auto_open_text_panel = value
+                                    })
+                                },
+                            )
+                            .default_value(defaults.auto_open_text_panel),
+                        )
+                        .description(t!("settings.ocr_auto_open_text_panel.desc").to_string()),
                     ]),
             )
     }

@@ -11,6 +11,8 @@ mod canvas;
 pub mod geometry;
 pub mod inline;
 pub mod qr;
+pub mod text_panel;
+pub mod text_panel_window;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -18,7 +20,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt as _,
     button::Button,
     h_flex,
     input::{Textarea, TextareaState},
@@ -101,7 +103,7 @@ impl OcrView {
             last_clicked_block: None,
             hovered_block: None,
             hovered_qr: None,
-            show_text_panel: false,
+            show_text_panel: crate::settings::AppSettings::get(cx).ocr.auto_open_text_panel,
             crop_mode: false,
             crop_rect: None,
             drag: None,
@@ -556,6 +558,7 @@ impl OcrView {
                         Button::new("ocr-toggle-text")
                             .small()
                             .outline()
+                            .selected(self.show_text_panel)
                             .label(t!("ocr.text_panel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_text_panel = !this.show_text_panel;

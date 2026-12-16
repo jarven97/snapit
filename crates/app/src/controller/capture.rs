@@ -664,6 +664,7 @@ impl Controller {
                         .as_ref()
                         .and_then(|active| active.overlays.iter().find(|o| o.slot == slot))
                 {
+                    let host_window = overlay.window;
                     let view = overlay.view.clone();
                     let (img_w, img_h) = captured.clean_sdr.dimensions();
                     let ocr_task = self.start_inline_ocr(
@@ -672,7 +673,7 @@ impl Controller {
                         cx,
                     );
                     view.update(cx, |view, cx| {
-                        view.start_inline_ocr(img_w, img_h, ocr_task, cx)
+                        view.start_inline_ocr(img_w, img_h, ocr_task, host_window, cx)
                     });
                 } else {
                     self.recognize(captured, cx);

@@ -9,16 +9,12 @@ use std::{
     time::Instant,
 };
 
-use gpui_kit::component::{
-    ActiveTheme as _, native_menu::NativeMenu, scroll::ScrollableElement as _,
-};
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels, Render, RenderImage,
-    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, actions, canvas, div, img, prelude::FluentBuilder as _, px, size,
+    App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, FocusHandle, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollEvent,
+    ScrollHandle, SharedString, Size, Styled as _, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, px, size,
 };
 
 use snapit_capture::ImageSource;
@@ -26,12 +22,16 @@ use snapit_capture::ImageSource;
 use crate::controller::{Captured, Controller};
 use crate::export::{ExportComposition, ExportResult};
 use crate::ocr_view::inline::InlineOcrSession;
+use crate::settings::AppSettings;
 
 mod io;
 mod ocr;
+mod render;
+mod shadow;
 mod tiles;
 pub use io::open_file;
 pub(crate) use io::{open_file_with_hdr, png_has_hdr_cicp};
+use shadow::*;
 use tiles::*;
 
 const CONTEXT: &str = "SnapItPin";
@@ -99,7 +99,7 @@ pub fn open(
     let display_size = display_id_size(placement.as_ref().and_then(|p| p.display_id), cx);
     let is_tall =
         natural.height > display_size.height * 0.8 && natural.height > natural.width * 1.5;
-    let (display_id, bounds, zoom, scrollable) = match placement {
+    let (display_id, content_bounds, zoom, scrollable) = match placement {
         Some(placement) => {
             if is_tall {
                 let win_h = placement.bounds.size.height.min(display_size.height * 0.75);
@@ -138,11 +138,14 @@ pub fn open(
             }
         }
     };
+    let shadow = PinShadowInsets::for_enabled(AppSettings::get(cx).capture.pin_shadow);
+    let window_bounds = shadow.expand_bounds(content_bounds);
+    let expected_origin = window_bounds.origin;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Windowed(window_bounds)),
         titlebar: None,
         focus: true,
-        show: true,
+        show: !cfg!(target_os = "macos"),
         kind: WindowKind::PopUp,
         is_movable: true,
         is_resizable: false,
@@ -151,13 +154,28 @@ pub fn open(
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| PinView::new(captured, image, natural, zoom, scrollable, window, cx))
+    let task = cx.open_window(options, move |window, cx| {
+        let layout = PinLayout {
+            natural,
+            zoom,
+            scrollable,
+            shadow,
+        };
+        let view = cx.new(|cx| PinView::new(captured, image, layout, window, cx));
+        cx.new(|cx| {
+            let mut root = gpui_kit::base::Root::new(view, window, cx);
+            root.style().background = Some(gpui_kit::transparent_black().into());
+            root
+        })
     });
-    cx.spawn(async move |_| {
-        if let Err(err) = task.await {
-            log::error!("failed to open pin window: {err:#}");
+    cx.spawn(async move |cx| match task.await {
+        Ok(handle) => {
+            #[cfg(target_os = "macos")]
+            crate::overlay::present_borderless_pin_window(handle.into(), expected_origin, cx);
+            #[cfg(not(target_os = "macos"))]
+            let _ = (handle, expected_origin, cx);
         }
+        Err(err) => log::error!("failed to open pin window: {err:#}"),
     })
     .detach();
 }
@@ -192,26 +210,39 @@ pub struct PinView {
     viewport_geometry: Rc<Cell<Option<(f32, Pixels)>>>,
     content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     ocr: InlineOcrSession,
+    ocr_text_window: Option<gpui_kit::AnyWindowHandle>,
     toast: Option<(SharedString, Instant)>,
     natural: Size<Pixels>,
     zoom: f32,
     opacity: f32,
     corner_radius: f32,
+    shadow: PinShadowInsets,
     scrollable: bool,
     scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
+}
+
+struct PinLayout {
+    natural: Size<Pixels>,
+    zoom: f32,
+    scrollable: bool,
+    shadow: PinShadowInsets,
 }
 
 impl PinView {
     fn new(
         captured: Captured,
         image: Arc<ImageSource>,
-        natural: Size<Pixels>,
-        zoom: f32,
-        scrollable: bool,
+        layout: PinLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let PinLayout {
+            natural,
+            zoom,
+            scrollable,
+            shadow,
+        } = layout;
         crate::overlay::set_floating_window_level(window);
         let corner_radius = crate::overlay::configure_pin_window(window);
         let focus_handle = cx.focus_handle();
@@ -240,11 +271,13 @@ impl PinView {
             viewport_geometry: Rc::new(Cell::new(None)),
             content_bounds: Rc::new(Cell::new(None)),
             ocr: InlineOcrSession::default(),
+            ocr_text_window: None,
             toast: None,
             natural,
             zoom,
             opacity: 1.0,
             corner_radius,
+            shadow,
             scrollable,
             scroll_handle: ScrollHandle::new(),
             focus_handle,
@@ -254,7 +287,7 @@ impl PinView {
             height,
             view.captured.scale,
             zoom,
-            0.0..window.viewport_size().height.as_f32(),
+            0.0..shadow.inset_size(window.viewport_size()).height.as_f32(),
             TILE_OVERSCAN,
         );
         view.set_tile_range(initial_range, cx);
@@ -285,6 +318,7 @@ impl PinView {
     }
 
     fn render_tile_range(&self, window: &Window) -> Range<usize> {
+        let card_h = self.shadow.inset_size(window.viewport_size()).height.as_f32();
         let visible = if self.scrollable {
             let (visible_top, last_offset) = self
                 .viewport_geometry
@@ -293,14 +327,10 @@ impl PinView {
             let offset_delta = self.scroll_handle.offset().y - last_offset;
             let visible_top = visible_top - offset_delta.as_f32();
             let height = self.scroll_handle.bounds().size.height.as_f32();
-            let height = if height > 0.0 {
-                height
-            } else {
-                window.viewport_size().height.as_f32()
-            };
+            let height = if height > 0.0 { height } else { card_h };
             visible_top..visible_top + height
         } else {
-            0.0..window.viewport_size().height.as_f32()
+            0.0..card_h
         };
         visible_tile_range(
             self.image.width(),
@@ -421,7 +451,7 @@ impl PinView {
                 * 0.85;
             next.height = next.height.min(max_h).max(px(MIN_SIDE));
         }
-        window.resize(next);
+        window.resize(self.shadow.expand_size(next));
         cx.notify();
     }
 
@@ -560,230 +590,6 @@ impl PinView {
         });
     }
 }
-
-impl Render for PinView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let background = theme.background;
-        let render_range = self.render_tile_range(window);
-        self.request_tile_range(render_range.clone(), cx);
-        self.start_tile_worker(cx);
-
-        let content_w = if self.scrollable {
-            self.natural.width * self.zoom
-        } else {
-            window.viewport_size().width
-        };
-        let content_h = self.natural.height * self.zoom;
-        let scale = self.captured.scale;
-        let zoom = self.zoom;
-        let tile_elements = |range: Range<usize>| {
-            range
-                .filter_map(|id| {
-                    self.tiles.get(id).map(|tile| {
-                        let tile_h = px((tile.height as f32 / scale) * zoom);
-                        div()
-                            .id(SharedString::from(format!("pin-tile-{id}")))
-                            .absolute()
-                            .left_0()
-                            .top(px((tile.y as f32 / scale) * zoom))
-                            .w(content_w)
-                            .h(tile_h)
-                            .bg(background)
-                            .when_some(self.tile_cache.get(&id), |tile, render| {
-                                tile.child(
-                                    img(render.clone()).size_full().object_fit(ObjectFit::Fill),
-                                )
-                            })
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let viewport_geometry = self.viewport_geometry.clone();
-        let content_bounds = self.content_bounds.clone();
-        let scroll_handle = self.scroll_handle.clone();
-        let scrollable = self.scrollable;
-        let ocr_overlay = self
-            .ocr
-            .is_active()
-            .then(|| self.render_inline_ocr_overlay(content_w, content_h, &theme, cx))
-            .flatten();
-        let ocr_bar = self.render_inline_ocr_bar(&theme, cx);
-        let toast = self.render_toast(&theme);
-        let retry_label = t!("permission.recheck").to_string();
-        let error_elements = |range: Range<usize>| {
-            range
-                .filter_map(|id| {
-                    let tile = self.tiles.get(id)?;
-                    let error = self.tile_loads.error(id, self.tile_revision)?;
-                    let message = format!("{error}\n{retry_label}");
-                    Some(
-                        div()
-                            .id(SharedString::from(format!("pin-tile-error-{id}")))
-                            .absolute()
-                            .left_0()
-                            .top(px((tile.y as f32 / scale) * zoom))
-                            .w(content_w)
-                            .h(px((tile.height as f32 / scale) * zoom))
-                            .bg(background)
-                            .border_1()
-                            .border_color(theme.danger)
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.retry_tile(id, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .p_2()
-                                    .text_xs()
-                                    .text_color(theme.danger)
-                                    .child(message),
-                            ),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let geometry = || {
-            let viewport_geometry = viewport_geometry.clone();
-            let content_bounds = content_bounds.clone();
-            let scroll_handle = scroll_handle.clone();
-            div().absolute().inset_0().child(
-                canvas(
-                    move |bounds, _, _cx| {
-                        content_bounds.set(Some(bounds));
-                        let viewport = scroll_handle.bounds();
-                        let visible_top = if scrollable {
-                            (viewport.top() - bounds.top()).as_f32()
-                        } else {
-                            0.0
-                        };
-                        viewport_geometry.set(Some((visible_top, scroll_handle.offset().y)));
-                    },
-                    |_, _, _, _| {},
-                )
-                .size_full(),
-            )
-        };
-
-        div()
-            .id("pin")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus_handle)
-            .relative()
-            .size_full()
-            .when(self.corner_radius > 0.0, |this| {
-                this.rounded(px(self.corner_radius)).overflow_hidden()
-            })
-            .opacity(self.opacity)
-            .when(self.ocr.is_active(), |this| this.cursor_default())
-            .when(!self.ocr.is_active(), |this| this.cursor_move())
-            .on_action(cx.listener(|this, _: &EscapePin, window, cx| {
-                if this.ocr.is_active() {
-                    this.exit_inline_ocr(cx);
-                } else {
-                    crate::overlay::close_window(window);
-                }
-            }))
-            .on_action(
-                cx.listener(|_, _: &ClosePin, window, _| crate::overlay::close_window(window)),
-            )
-            .on_action(cx.listener(|this, _: &CopyPin, _, cx| {
-                if this.ocr.is_active() {
-                    this.copy_inline_ocr_text(cx);
-                } else {
-                    this.copy_image(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CopyPinImage, _, cx| this.copy_image(cx)))
-            .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::edit))
-            .on_action(cx.listener(|this, _: &RecognizePin, _, cx| this.toggle_inline_ocr(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.set_zoom(this.zoom * 1.25, w, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.set_zoom(this.zoom / 1.25, w, cx)))
-            .on_action(cx.listener(|this, _: &ResetZoom, w, cx| this.set_zoom(1.0, w, cx)))
-            .on_action(cx.listener(|this, _: &Opacity100, _, cx| this.set_opacity(1.0, cx)))
-            .on_action(cx.listener(|this, _: &Opacity80, _, cx| this.set_opacity(0.8, cx)))
-            .on_action(cx.listener(|this, _: &Opacity60, _, cx| this.set_opacity(0.6, cx)))
-            .on_action(cx.listener(|this, _: &Opacity40, _, cx| this.set_opacity(0.4, cx)))
-            .on_key_down(cx.listener(|this, event, _, cx| this.inline_ocr_key_down(event, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
-                if this.ocr.clear_hover() {
-                    cx.notify();
-                }
-            }))
-            .on_scroll(cx.listener(Self::on_scroll))
-            .child(if self.scrollable {
-                let content = div()
-                    .id("pin-content")
-                    .relative()
-                    .w(content_w)
-                    .h(content_h)
-                    .children(tile_elements(render_range.clone()))
-                    .child(geometry())
-                    .when_some(ocr_overlay, |this, overlay| this.child(overlay))
-                    .children(error_elements(render_range));
-                div()
-                    .id("pin-scroll-wrap")
-                    .size_full()
-                    .relative()
-                    .child(
-                        div()
-                            .id("pin-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .child(content),
-                    )
-                    .vertical_scrollbar(&self.scroll_handle)
-                    .into_any_element()
-            } else {
-                div()
-                    .relative()
-                    .size_full()
-                    .overflow_hidden()
-                    .children(tile_elements(render_range.clone()))
-                    .child(geometry())
-                    .when_some(ocr_overlay, |this, overlay| this.child(overlay))
-                    .children(error_elements(render_range))
-                    .into_any_element()
-            })
-            .when_some(ocr_bar, |this, bar| this.child(bar))
-            .when_some(toast, |this, toast| this.child(toast))
-            .when_some(self.tile_layout_error.as_ref(), |this, error| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(background)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p_4()
-                        .text_sm()
-                        .text_color(theme.danger)
-                        .child(error.clone()),
-                )
-            })
-    }
-}
-
 
 #[cfg(test)]
 mod tests;

@@ -173,6 +173,19 @@ impl SettingsView {
                         )
                         .description(t!("settings.selection_shadow.desc").to_string()),
                         SettingItem::new(
+                            t!("settings.pin_shadow").to_string(),
+                            SettingField::switch(
+                                |cx: &App| AppSettings::get(cx).capture.pin_shadow,
+                                |value: bool, cx: &mut App| {
+                                    AppSettings::update(cx, |config| {
+                                        config.capture.pin_shadow = value
+                                    })
+                                },
+                            )
+                            .default_value(defaults.capture.pin_shadow),
+                        )
+                        .description(t!("settings.pin_shadow.desc").to_string()),
+                        SettingItem::new(
                             t!("settings.color_format").to_string(),
                             SettingField::dropdown(
                                 ColorFormat::ALL

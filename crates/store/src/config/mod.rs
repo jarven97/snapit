@@ -288,6 +288,8 @@ pub struct CaptureConfig {
     /// Draw a soft drop shadow around the selection to separate it further
     /// from the dimmed background.
     pub selection_shadow: bool,
+    /// Draw a soft drop shadow around pinned image windows.
+    pub pin_shadow: bool,
     /// Color format shown in the loupe and copied with `C`.
     #[serde(default)]
     pub color_format: ColorFormat,
@@ -315,6 +317,7 @@ impl Default for CaptureConfig {
             element_snap: true,
             mask_opacity: 45,
             selection_shadow: true,
+            pin_shadow: true,
             color_format: ColorFormat::Hex,
             toolbar: crate::ToolbarConfig::default(),
         }
@@ -380,6 +383,8 @@ pub struct OcrConfig {
     pub engine: String,
     /// `auto` or a BCP-47 tag such as `zh-Hans` / `en-US`.
     pub language: String,
+    /// Automatically open the editable plain-text window when OCR finds text.
+    pub auto_open_text_panel: bool,
 }
 
 impl Default for OcrConfig {
@@ -387,6 +392,7 @@ impl Default for OcrConfig {
         Self {
             engine: "auto".into(),
             language: "auto".into(),
+            auto_open_text_panel: false,
         }
     }
 }

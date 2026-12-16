@@ -114,6 +114,10 @@ impl Render for ImageEditorView {
                     this.annotations.cancel_draft();
                     cx.notify();
                 } else {
+                    crate::ocr_view::text_panel_window::close_companion_window(
+                        &mut this.ocr_text_window,
+                        cx,
+                    );
                     this.remember_if_unrecorded(cx);
                     crate::overlay::close_window(window);
                 }
