@@ -17,6 +17,36 @@ fn mask_opacity_is_clamped_and_shadow_round_trips() {
 }
 
 #[test]
+fn pin_shadow_and_ocr_auto_open_text_panel_round_trip() {
+    let defaults = Config::default();
+    assert!(defaults.capture.pin_shadow);
+    assert!(!defaults.ocr.auto_open_text_panel);
+
+    let fallback = Config::from_toml("[capture]\n[ocr]\n").unwrap();
+    assert!(fallback.capture.pin_shadow);
+    assert!(!fallback.ocr.auto_open_text_panel);
+
+    let mut config = Config::from_toml(
+        "[capture]\npin_shadow = false\n[ocr]\nauto_open_text_panel = true\n",
+    )
+    .unwrap();
+    assert!(!config.capture.pin_shadow);
+    assert!(config.ocr.auto_open_text_panel);
+
+    let written = config.to_toml().unwrap();
+    let reopened = Config::from_toml(&written).unwrap();
+    assert!(!reopened.capture.pin_shadow);
+    assert!(reopened.ocr.auto_open_text_panel);
+
+    config.capture.pin_shadow = true;
+    config.ocr.auto_open_text_panel = false;
+    let written = config.to_toml().unwrap();
+    let reopened = Config::from_toml(&written).unwrap();
+    assert!(reopened.capture.pin_shadow);
+    assert!(!reopened.ocr.auto_open_text_panel);
+}
+
+#[test]
 fn first_run_writes_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/config.toml");

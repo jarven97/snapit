@@ -170,6 +170,24 @@ pub(crate) fn set_floating_window_level(window: &mut Window) {
     let _ = window;
 }
 
+/// 配置独立悬浮文本窗的原生外观：去掉系统阴影并返回与当前操作系统对齐的圆角半径
+/// （macOS 10pt、Windows 11 8px、Windows 10 及其他 0px），同时保留可调整大小的原生样式。
+pub(crate) fn configure_floating_panel_window(window: &mut Window) -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::configure_floating_panel_window(window)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_window::configure_pin_window(window)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = window;
+        0.0
+    }
+}
+
 /// 配置贴图（Pin）浮窗的原生外观：去掉系统阴影并返回与当前操作系统对齐的圆角半径
 /// （macOS 10pt、Windows 11 8px、Windows 10 及其他 0px）。
 pub(crate) fn configure_pin_window(window: &mut Window) -> f32 {
@@ -186,6 +204,15 @@ pub(crate) fn configure_pin_window(window: &mut Window) -> f32 {
         let _ = window;
         0.0
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn present_borderless_pin_window(
+    handle: gpui_kit::AnyWindowHandle,
+    expected_origin: Point<Pixels>,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    macos_window::present_borderless_pin_window(handle, expected_origin, cx);
 }
 
 /// 预建浮层在冻结帧到达前先以零 alpha 上屏（仅 macOS），让 GPUI 提前建好
@@ -308,6 +335,8 @@ pub struct OverlayView {
     toolbar_drag: Option<ToolbarDrag>,
     /// In-place OCR session directly over the committed selection.
     ocr: crate::ocr_view::inline::InlineOcrSession,
+    /// Floating editable plain-text panel layered over the capture overlay.
+    ocr_text_panel: crate::ocr_view::text_panel::FloatingOcrTextPanel,
     #[cfg(target_os = "macos")]
     typing_ime_active: bool,
     _subscription: Subscription,
@@ -489,6 +518,7 @@ impl OverlayView {
             style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
             ocr: Default::default(),
+            ocr_text_panel: Default::default(),
             #[cfg(target_os = "macos")]
             typing_ime_active: false,
             _subscription: subscription,
@@ -609,6 +639,7 @@ impl OverlayView {
         self.pointer = None;
         self.toolbar_bounds.set(None);
         self.style_bounds.set(None);
+        self.ocr_text_panel.reset();
         self.sync_typing_window(false, window, cx);
         // The window root paints the theme background behind this view; with
         // the frozen frame gone it would cover the whole live screen.
@@ -681,6 +712,7 @@ impl OverlayView {
         }
         // Exiting the capture must not lose a style edit still in its debounce.
         self.style_open = false;
+        self.ocr_text_panel.reset();
         self.flush_style_persist(cx);
         self.session
             .update(cx, |session, cx| session.request(command, cx));
@@ -714,9 +746,11 @@ impl OverlayView {
     }
 
     pub(super) fn typing(&self, cx: &App) -> bool {
-        self.scroll_layer(cx)
-            .map(|layer| layer.is_typing())
-            .unwrap_or_else(|| self.session.read(cx).annotations().is_typing())
+        self.ocr_text_panel.is_open()
+            || self
+                .scroll_layer(cx)
+                .map(|layer| layer.is_typing())
+                .unwrap_or_else(|| self.session.read(cx).annotations().is_typing())
     }
 
     pub(super) fn sync_typing_window(&mut self, typing: bool, window: &mut Window, cx: &mut Context<Self>) {

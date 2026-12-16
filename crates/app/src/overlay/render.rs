@@ -19,6 +19,7 @@ impl Render for OverlayView {
             );
         }
         self.sync_style_controls(window, cx);
+        self.ocr_text_panel.sync_if_needed(&self.ocr, window, cx);
         let typing = self.typing(cx);
         self.sync_typing_window(typing, window, cx);
         let session = self.session.read(cx);
@@ -129,7 +130,14 @@ impl Render for OverlayView {
         let frame_ix = self.frame_ix;
         let overlay = cx.entity();
         let ime_focus = self.focus_handle.clone();
+        let has_selection = session.selection().is_some();
         let magnifier = self.render_magnifier(viewport, cx);
+        let ocr_text_panel = self.render_ocr_text_panel(
+            committed_bounds,
+            viewport,
+            &cx.theme().clone(),
+            cx,
+        );
 
         // Shift is the multi-select modifier: holding it collects regions and
         // releasing it finishes, like Xnip's multiple-window capture.
@@ -147,7 +155,11 @@ impl Render for OverlayView {
             .size_full()
             .overflow_hidden()
             .cursor(cursor)
-            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                if this.ocr_text_panel.is_open() {
+                    this.close_ocr_text_panel(window, cx);
+                    return;
+                }
                 if this.ocr.is_active() {
                     this.exit_inline_ocr(cx);
                     return;
@@ -164,7 +176,10 @@ impl Render for OverlayView {
                 // the selection first.
                 this.request(SessionCommand::Cancel, cx);
             }))
-            .on_action(cx.listener(|this, _: &ConfirmSelection, _, cx| {
+            .on_action(cx.listener(|this, _: &ConfirmSelection, window, cx| {
+                if this.ocr_text_panel.is_focused(window, cx) {
+                    return;
+                }
                 if this.ocr.is_active() {
                     this.copy_inline_ocr_text(cx);
                     return;
@@ -180,7 +195,10 @@ impl Render for OverlayView {
                 }
                 this.request(SessionCommand::Copy, cx)
             }))
-            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                if this.ocr_text_panel.is_focused(window, cx) {
+                    return;
+                }
                 if this.ocr.is_active() {
                     this.copy_inline_ocr_text(cx);
                     return;
@@ -229,12 +247,18 @@ impl Render for OverlayView {
                 }
                 this.request(SessionCommand::Edit, cx)
             }))
-            .on_action(cx.listener(|this, _: &UndoAnnotations, _, cx| {
+            .on_action(cx.listener(|this, _: &UndoAnnotations, window, cx| {
+                if this.ocr_text_panel.is_focused(window, cx) {
+                    return;
+                }
                 this.style_open = false;
                 this.session
                     .update(cx, |session, cx| session.undo_annotations(cx));
             }))
-            .on_action(cx.listener(|this, _: &RedoAnnotations, _, cx| {
+            .on_action(cx.listener(|this, _: &RedoAnnotations, window, cx| {
+                if this.ocr_text_panel.is_focused(window, cx) {
+                    return;
+                }
                 this.style_open = false;
                 this.session
                     .update(cx, |session, cx| session.redo_annotations(cx));
@@ -306,7 +330,7 @@ impl Render for OverlayView {
             )
             .children(self.render_mask(
                 &mask_holes,
-                session.selection().is_some() || hover_bounds.is_some(),
+                has_selection || hover_bounds.is_some(),
                 viewport,
                 cx,
             ))
@@ -509,6 +533,7 @@ impl Render for OverlayView {
                     this.child(self.render_toolbar(visible, viewport, cx))
                 },
             )
+            .when_some(ocr_text_panel, |this, panel| this.child(panel))
             .when_some(magnifier, |this, loupe| this.child(loupe))
             .when(collecting, |this| {
                 this.child(

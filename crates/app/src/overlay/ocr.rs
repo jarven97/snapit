@@ -9,13 +9,13 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Disableable as _, IconName, Sizable as _, Theme,
+    Disableable as _, IconName, Selectable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
 use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, Div, IntoElement as _, KeyDownEvent, Modifiers,
-    ParentElement as _, Pixels, Point, Styled as _, Task, WeakEntity, div,
+    ParentElement as _, Pixels, Point, Styled as _, Task, WeakEntity, Window, div,
     prelude::FluentBuilder as _,
 };
 
@@ -25,6 +25,7 @@ use crate::ocr_models::{self, RapidOcrRecovery};
 use crate::ocr_view::geometry::ViewRect;
 use crate::ocr_view::inline::{SCAN_TICK, render_inline_ocr_layer};
 use crate::ocr_view::qr::{AfterOpenUrlFn, QrActionFn, confirm_open_qr_url, render_qr_hover_pill};
+use crate::ocr_view::text_panel::{PanelActionFn, PanelDragFn, render_floating_ocr_text_panel};
 use crate::session::SessionCommand;
 
 use super::OverlayView;
@@ -37,6 +38,7 @@ impl OverlayView {
         img_w: u32,
         img_h: u32,
         ocr_task: Task<InlineOcrResult>,
+        host_window: gpui_kit::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
         self.style_open = false;
@@ -44,6 +46,7 @@ impl OverlayView {
         self.hover_shape = false;
         self.session
             .update(cx, |session, _| session.finish_annotations());
+        self.ocr_text_panel.reset();
 
         let generation = self.ocr.start();
         let scan_task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -69,34 +72,148 @@ impl OverlayView {
 
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = ocr_task.await;
-            this.update(cx, |this, cx| {
-                let empty = matches!(
-                    &result,
-                    Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
-                );
-                let err_toast = result.as_ref().err().map(|err| match err.recovery {
-                    Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
-                    None => format!("{}: {}", t!("ocr.failed"), err.message),
-                });
-                if this.ocr.finish(generation, img_w, img_h, result) {
-                    if let Some(msg) = err_toast {
-                        this.show_toast(msg, cx);
-                    } else if empty {
-                        this.show_toast(t!("ocr.empty").to_string(), cx);
+            let auto_open = this
+                .update(cx, |this, cx| {
+                    let empty = matches!(
+                        &result,
+                        Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
+                    );
+                    let err_toast = result.as_ref().err().map(|err| match err.recovery {
+                        Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
+                        None => format!("{}: {}", t!("ocr.failed"), err.message),
+                    });
+                    if this.ocr.finish(generation, img_w, img_h, result) {
+                        if let Some(msg) = err_toast {
+                            this.show_toast(msg, cx);
+                        } else if empty {
+                            this.show_toast(t!("ocr.empty").to_string(), cx);
+                        }
+                        cx.notify();
+                        return this.ocr.has_text()
+                            && !this.ocr_text_panel.is_open()
+                            && crate::settings::AppSettings::get(cx).ocr.auto_open_text_panel;
                     }
-                    cx.notify();
-                }
-            })
-            .ok();
+                    false
+                })
+                .unwrap_or(false);
+            if auto_open {
+                let _ = host_window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.ocr.generation() == generation
+                            && this.ocr.has_text()
+                            && !this.ocr_text_panel.is_open()
+                        {
+                            this.ocr_text_panel.open_with_session(&this.ocr, window, cx);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
         })
         .detach();
     }
 
     pub(super) fn exit_inline_ocr(&mut self, cx: &mut Context<Self>) {
+        self.ocr_text_panel.reset();
         if self.ocr.is_active() {
             self.ocr.clear();
             cx.notify();
         }
+    }
+
+    pub(super) fn toggle_ocr_text_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ocr.has_text() {
+            return;
+        }
+        let opened = self.ocr_text_panel.toggle(&self.ocr, window, cx);
+        if !opened {
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_ocr_text_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ocr_text_panel.is_open() {
+            self.ocr_text_panel.close();
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy_ocr_text_panel(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .ocr_text_panel
+            .current_text(cx)
+            .or_else(|| self.ocr.copy_text())
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast(t!("ocr.copied").to_string(), cx);
+    }
+
+    pub(super) fn render_ocr_text_panel(
+        &self,
+        anchor: Option<Bounds<Pixels>>,
+        viewport: Bounds<Pixels>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.ocr_text_panel.is_open() {
+            return None;
+        }
+        let overlay = cx.entity();
+        let on_copy: PanelActionFn = {
+            let overlay = overlay.clone();
+            Rc::new(move |_, cx| {
+                overlay.update(cx, |this, cx| this.copy_ocr_text_panel(cx));
+            })
+        };
+        let on_close: PanelActionFn = {
+            let overlay = overlay.clone();
+            Rc::new(move |window, cx| {
+                overlay.update(cx, |this, cx| this.close_ocr_text_panel(window, cx));
+            })
+        };
+        let on_drag_start: PanelDragFn = {
+            let overlay = overlay.clone();
+            Rc::new(move |pos, _, cx| {
+                overlay.update(cx, |this, cx| {
+                    if this.ocr_text_panel.begin_drag(pos) {
+                        cx.notify();
+                    }
+                });
+            })
+        };
+        let on_drag_move: PanelDragFn = {
+            let overlay = overlay.clone();
+            Rc::new(move |pos, _, cx| {
+                overlay.update(cx, |this, cx| {
+                    if this.ocr_text_panel.update_drag(pos, viewport) {
+                        cx.notify();
+                    }
+                });
+            })
+        };
+        let on_drag_end: PanelActionFn = Rc::new(move |_, cx| {
+            overlay.update(cx, |this, cx| {
+                if this.ocr_text_panel.end_drag() {
+                    cx.notify();
+                }
+            });
+        });
+        render_floating_ocr_text_panel(
+            "overlay-ocr",
+            &self.ocr_text_panel,
+            anchor,
+            viewport,
+            theme,
+            on_copy,
+            on_close,
+            on_drag_start,
+            on_drag_move,
+            on_drag_end,
+        )
     }
 
     pub(super) fn copy_inline_ocr_text(&mut self, cx: &mut Context<Self>) -> bool {
@@ -347,6 +464,19 @@ impl OverlayView {
                             if this.ocr.select_all() {
                                 cx.notify();
                             }
+                        })),
+                )
+            })
+            .when(has_text, |this| {
+                let open = self.ocr_text_panel.is_open();
+                this.child(
+                    Button::new("overlay-ocr-text-panel")
+                        .ghost()
+                        .selected(open)
+                        .xsmall()
+                        .label(t!("ocr.text_panel").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_ocr_text_panel(window, cx);
                         })),
                 )
             })

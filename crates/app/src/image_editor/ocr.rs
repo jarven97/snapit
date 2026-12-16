@@ -10,14 +10,14 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Disableable as _, IconName, Sizable as _, Theme,
+    Disableable as _, IconName, Selectable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Div, InteractiveElement as _, IntoElement as _,
     KeyDownEvent, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Styled as _,
-    WeakEntity, div, prelude::FluentBuilder as _, px,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::capture_toolbar;
@@ -26,16 +26,20 @@ use crate::ocr_models::{self, RapidOcrRecovery};
 use crate::ocr_view::geometry::ViewRect;
 use crate::ocr_view::inline::{SCAN_TICK, render_inline_ocr_layer};
 use crate::ocr_view::qr::{QrActionFn, confirm_open_qr_url, render_qr_hover_pill};
+use crate::ocr_view::text_panel_window::{
+    close_companion_window, is_companion_window_open, open_companion_window,
+};
 
 use super::ImageEditorView;
 
 impl ImageEditorView {
     /// Toggle in-place OCR on the active crop/image region.
-    pub(super) fn toggle_inline_ocr(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_inline_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ocr.is_active() {
             self.exit_inline_ocr(cx);
             return;
         }
+        let host_window = window.window_handle();
         self.crop_mode = false;
         self.pan_mode = false;
         self.style_open = false;
@@ -79,35 +83,88 @@ impl ImageEditorView {
         });
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = ocr_task.await;
-            this.update(cx, |this, cx| {
-                let empty = matches!(
-                    &result,
-                    Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
-                );
-                let err_toast = result.as_ref().err().map(|err| match err.recovery {
-                    Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
-                    None => format!("{}: {}", t!("ocr.failed"), err.message),
-                });
-                if this.ocr.finish(generation, img_w, img_h, result) {
-                    if let Some(msg) = err_toast {
-                        this.show_toast(msg, cx);
-                    } else if empty {
-                        this.show_toast(t!("ocr.empty").to_string(), cx);
+            let auto_open = this
+                .update(cx, |this, cx| {
+                    let empty = matches!(
+                        &result,
+                        Ok(out) if out.blocks.is_empty() && out.text.is_empty() && out.qr_codes.is_empty()
+                    );
+                    let err_toast = result.as_ref().err().map(|err| match err.recovery {
+                        Some(rec) => format!("{} · {}", t!("ocr.failed"), rec.hint_text()),
+                        None => format!("{}: {}", t!("ocr.failed"), err.message),
+                    });
+                    if this.ocr.finish(generation, img_w, img_h, result) {
+                        if let Some(msg) = err_toast {
+                            this.show_toast(msg, cx);
+                        } else if empty {
+                            this.show_toast(t!("ocr.empty").to_string(), cx);
+                        }
+                        cx.notify();
+                        return this.ocr.has_text()
+                            && !is_companion_window_open(this.ocr_text_window, cx)
+                            && crate::settings::AppSettings::get(cx).ocr.auto_open_text_panel;
                     }
-                    cx.notify();
-                }
-            })
-            .ok();
+                    false
+                })
+                .unwrap_or(false);
+            if auto_open {
+                let _ = host_window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.ocr.generation() == generation
+                            && this.ocr.has_text()
+                            && !is_companion_window_open(this.ocr_text_window, cx)
+                        {
+                            this.open_ocr_text_panel(window, cx);
+                        }
+                    });
+                });
+            }
         })
         .detach();
     }
 
     pub(super) fn exit_inline_ocr(&mut self, cx: &mut Context<Self>) {
+        close_companion_window(&mut self.ocr_text_window, cx);
         if self.ocr.is_active() || self.ocr_crop.is_some() {
             self.ocr.clear();
             self.ocr_crop = None;
             cx.notify();
         }
+    }
+
+    pub(super) fn toggle_ocr_text_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if is_companion_window_open(self.ocr_text_window, cx) {
+            close_companion_window(&mut self.ocr_text_window, cx);
+            cx.notify();
+            return;
+        }
+        self.open_ocr_text_panel(window, cx);
+    }
+
+    fn open_ocr_text_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.ocr.copy_text() else {
+            return;
+        };
+        let task = open_companion_window(text, window, cx);
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            match task.await {
+                Ok((handle, _)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if !this.ocr.is_active() {
+                            handle
+                                .update(cx, |_, window, _| crate::overlay::close_window(window))
+                                .ok();
+                            return;
+                        }
+                        close_companion_window(&mut this.ocr_text_window, cx);
+                        this.ocr_text_window = Some(handle);
+                        cx.notify();
+                    });
+                }
+                Err(err) => log::error!("failed to open image editor OCR text panel: {err:#}"),
+            }
+        })
+        .detach();
     }
 
     pub(super) fn copy_inline_ocr_text(&mut self, cx: &mut Context<Self>) -> bool {
@@ -363,6 +420,19 @@ impl ImageEditorView {
                                             })),
                                     )
                                 })
+                                .when(has_text, |this| {
+                                    let open = is_companion_window_open(self.ocr_text_window, cx);
+                                    this.child(
+                                        Button::new("ed-ocr-text-panel")
+                                            .ghost()
+                                            .selected(open)
+                                            .xsmall()
+                                            .label(t!("ocr.text_panel").to_string())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_ocr_text_panel(window, cx);
+                                            })),
+                                    )
+                                })
                                 .when(self.ocr.is_failed(), |this| {
                                     this.when_some(self.ocr.failure_recovery(), |this, recovery| {
                                         this.child(
@@ -370,7 +440,7 @@ impl ImageEditorView {
                                                 .outline()
                                                 .xsmall()
                                                 .label(recovery.action_label())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(move |this, _, window, cx| {
                                                     if recovery == RapidOcrRecovery::SwitchOnly {
                                                         ocr_models::switch_to_rapidocr(cx);
                                                         this.show_toast(
@@ -378,7 +448,7 @@ impl ImageEditorView {
                                                             cx,
                                                         );
                                                         this.exit_inline_ocr(cx);
-                                                        this.toggle_inline_ocr(cx);
+                                                        this.toggle_inline_ocr(window, cx);
                                                     } else {
                                                         ocr_models::start_recovery_in_settings(
                                                             recovery, cx,

@@ -157,7 +157,7 @@ impl ImageEditorView {
                             .icon(LucideIcon::ScanText)
                             .tooltip(t!("overlay.ocr").to_string())
                             .accessibility_label(t!("overlay.ocr").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.ocr_result(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.ocr_result(window, cx))),
                     )
                     .child(
                         Button::new("ed-pin")

@@ -24,9 +24,10 @@ pub(super) mod macos_window {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{ffi, msg_send, sel};
+    use objc2_core_graphics::CGColor;
     use objc2_foundation::NSRect;
 
-    use gpui_kit::{App, Window};
+    use gpui_kit::{AnyWindowHandle, App, AsyncApp, Pixels, Point, Window};
 
     type ConstrainFn =
         unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
@@ -230,15 +231,104 @@ pub(super) mod macos_window {
         }
     }
 
-    /// Removes the native drop shadow from a pinned-image window and returns the
-    /// macOS system corner radius (10pt) for GPUI-side clipping.
-    pub fn configure_pin_window(window: &mut Window) -> f32 {
+    unsafe fn set_clear_background(native_window: *mut AnyObject) {
+        unsafe {
+            let _: () = msg_send![native_window, setOpaque: Bool::NO];
+            if let Some(color_class) = AnyClass::get(c"NSColor") {
+                let clear: *mut AnyObject = msg_send![color_class, clearColor];
+                let _: () = msg_send![native_window, setBackgroundColor: clear];
+            }
+            clear_layer_background(native_window);
+        }
+    }
+
+    /// Removes the native drop shadow from a non-borderless floating panel
+    /// (such as the companion OCR text window) while keeping its resizable
+    /// frame intact, and returns the macOS system corner radius (10pt).
+    pub fn configure_floating_panel_window(window: &mut Window) -> f32 {
         if let Some(native_window) = native_window(window) {
             unsafe {
                 let _: () = msg_send![native_window, setHasShadow: Bool::NO];
             }
         }
         10.0
+    }
+
+    /// Prepares a hidden pinned-image window for borderless transparent
+    /// presentation without invoking `setStyleMask:` or `makeKeyAndOrderFront:`
+    /// while `App` is mutably borrowed, and returns the macOS system corner
+    /// radius (10pt) for GPUI-side clipping.
+    pub fn configure_pin_window(window: &mut Window) -> f32 {
+        if let Some(native_window) = native_window(window) {
+            unsafe {
+                set_clear_background(native_window);
+                let _: () = msg_send![native_window, setHasShadow: Bool::NO];
+                let _: () = msg_send![native_window, setMovable: Bool::YES];
+            }
+        }
+        10.0
+    }
+
+    /// Transitions a hidden pin window to `Borderless | NonactivatingPanel`,
+    /// restores its exact requested screen origin (undoing any `Titled`
+    /// menu-bar clamp), re-asserts clear transparency, and orders it front.
+    /// Runs outside any `App` borrow so AppKit delegate callbacks cannot
+    /// re-enter GPUI while `App` is borrowed.
+    pub fn present_borderless_pin_window(
+        handle: AnyWindowHandle,
+        expected_origin: Point<Pixels>,
+        cx: &mut AsyncApp,
+    ) {
+        let Some((retained_view, retained_window)) = handle
+            .update(cx, |_, window, _| {
+                let (view, native_win) = native_view_and_window(window)?;
+                unsafe {
+                    Some((
+                        Retained::retain(view).expect("live pin view"),
+                        Retained::retain(native_win).expect("live pin window"),
+                    ))
+                }
+            })
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+
+        let view_ptr = Retained::as_ptr(&retained_view).cast_mut();
+        let window_ptr = Retained::as_ptr(&retained_window).cast_mut();
+        // NSWindowStyleMaskBorderless (0) | NSWindowStyleMaskNonactivatingPanel (1 << 7).
+        const NS_NONACTIVATING_PANEL_MASK: usize = 1 << 7;
+        unsafe {
+            let attached_window: *mut AnyObject = msg_send![view_ptr, window];
+            if attached_window != window_ptr {
+                return;
+            }
+            let mut frame: NSRect = msg_send![window_ptr, frame];
+            let screen: *mut AnyObject = msg_send![window_ptr, screen];
+            let _: () = msg_send![window_ptr, setStyleMask: NS_NONACTIVATING_PANEL_MASK];
+            if !screen.is_null() {
+                let screen_frame: NSRect = msg_send![screen, frame];
+                frame.origin.x = screen_frame.origin.x + expected_origin.x.as_f32() as f64;
+                frame.origin.y = screen_frame.origin.y + screen_frame.size.height
+                    - expected_origin.y.as_f32() as f64
+                    - frame.size.height;
+            }
+            let _: () = msg_send![window_ptr, setFrame: frame, display: Bool::NO];
+            set_clear_background(window_ptr);
+            let _: () = msg_send![window_ptr, setHasShadow: Bool::NO];
+            let _: () = msg_send![window_ptr, setMovable: Bool::YES];
+            let _: () = msg_send![window_ptr, setLevel: super::super::FLOATING_WINDOW_LEVEL];
+            let _: () = msg_send![
+                window_ptr,
+                makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
+            ];
+            let _: Bool = msg_send![window_ptr, makeFirstResponder: view_ptr];
+            let _: () = msg_send![
+                view_ptr,
+                displayLayer: std::ptr::null_mut::<AnyObject>()
+            ];
+        }
     }
 
     pub fn sync_typing_ime(window: &mut Window, typing: bool, cx: &mut App) {
@@ -358,13 +448,8 @@ pub(super) mod macos_window {
         if layer.is_null() {
             return;
         }
-        let Some(color_class) = AnyClass::get(c"NSColor") else {
-            return;
-        };
-        let clear: *mut AnyObject = unsafe { msg_send![color_class, clearColor] };
-        let cg_color: *mut AnyObject = unsafe { msg_send![clear, CGColor] };
         unsafe {
-            let _: () = msg_send![layer, setBackgroundColor: cg_color];
+            let _: () = msg_send![layer, setBackgroundColor: None::<&CGColor>];
             let _: () = msg_send![layer, setOpaque: Bool::NO];
         }
     }

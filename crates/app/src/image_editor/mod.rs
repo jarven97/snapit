@@ -202,6 +202,7 @@ pub struct ImageEditorView {
     toast: Option<(SharedString, Instant)>,
     recorded_in_history: bool,
     ocr: crate::ocr_view::inline::InlineOcrSession,
+    ocr_text_window: Option<gpui_kit::AnyWindowHandle>,
     ocr_crop: Option<CropRect>,
     _subscriptions: Vec<Subscription>,
 }
@@ -352,6 +353,7 @@ impl ImageEditorView {
             toast: None,
             recorded_in_history: already_recorded,
             ocr: Default::default(),
+            ocr_text_window: None,
             ocr_crop: None,
             _subscriptions: subscriptions,
         };
@@ -681,8 +683,8 @@ impl ImageEditorView {
         }
     }
 
-    fn ocr_result(&mut self, cx: &mut Context<Self>) {
-        self.toggle_inline_ocr(cx);
+    fn ocr_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inline_ocr(window, cx);
     }
 
 }
