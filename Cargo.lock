@@ -6817,7 +6817,7 @@ dependencies = [
 
 [[package]]
 name = "snapit"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -6850,7 +6850,7 @@ dependencies = [
 
 [[package]]
 name = "snapit-capture"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "fontdue",
@@ -6870,7 +6870,7 @@ dependencies = [
 
 [[package]]
 name = "snapit-ocr"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -6889,7 +6889,7 @@ dependencies = [
 
 [[package]]
 name = "snapit-recorder"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "color_quant 2.0.0",
@@ -6912,7 +6912,7 @@ dependencies = [
 
 [[package]]
 name = "snapit-scroll"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "image",
@@ -6923,7 +6923,7 @@ dependencies = [
 
 [[package]]
 name = "snapit-store"
-version = "0.0.6"
+version = "0.0.7-beta.1"
 dependencies = [
  "anyhow",
  "chrono",
