@@ -1,14 +1,20 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/core",
+    "crates/annotate",
     "crates/capture",
+    "crates/codec",
+    "crates/platform",
     "crates/recorder",
     "crates/scroll",
+    "crates/stitch",
     "crates/ocr",
     "crates/store",
-    "crates/app",
+    "crates/ui",
+    "app",
 ]
-default-members = ["crates/app"]
+default-members = ["app"]
 
 [workspace.package]
 version = "0.0.7"
@@ -18,11 +24,17 @@ publish = false
 repository = "https://github.com/jarven97/snapit"
 
 [workspace.dependencies]
+snapit-core = { path = "crates/core" }
+snapit-annotate = { path = "crates/annotate" }
 snapit-capture = { path = "crates/capture" }
+snapit-codec = { path = "crates/codec" }
+snapit-platform = { path = "crates/platform" }
 snapit-recorder = { path = "crates/recorder" }
 snapit-scroll = { path = "crates/scroll" }
+snapit-stitch = { path = "crates/stitch" }
 snapit-ocr = { path = "crates/ocr" }
 snapit-store = { path = "crates/store" }
+snapit-ui = { path = "crates/ui" }
 
 # gpui-kit pins the exact GPUI snapshot it was released against; keep this exact.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }

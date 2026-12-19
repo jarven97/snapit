@@ -1,8 +1,6 @@
 //! Pointer tracking, cursor compositing, and animated click effects for recordings.
 
 mod blend;
-mod effects;
-mod shapes;
 #[cfg(test)]
 mod tests;
 
@@ -12,38 +10,14 @@ use std::{
 };
 
 use snapit_capture::{HdrImage, MonitorInfo, Region, RgbaImage};
+pub use snapit_codec::{ActiveClick, CLICK_DURATION, CLICK_PALETTE};
+use snapit_codec::{ClickCanvas, visit_click_effect};
 
 use crate::{ClickEffect, FrameData};
 
 #[cfg(target_os = "windows")]
 use self::blend::{blend_cursor, blend_cursor_hdr, windows_cursor_image};
 use self::blend::{blend_hdr_pixel, blend_pixel, needs_pointer_redraw, srgb_to_linear};
-use self::effects::{ClickCanvas, visit_click_effect};
-
-pub const CLICK_DURATION: Duration = Duration::from_millis(450);
-pub const CLICK_COLOR: [u8; 3] = [238, 155, 44];
-pub const CLICK_PALETTE: [[u8; 3]; 7] = [
-    CLICK_COLOR,
-    [251, 113, 133],
-    [251, 191, 36],
-    [56, 189, 248],
-    [167, 139, 250],
-    [52, 211, 153],
-    [255, 248, 225],
-];
-const CLICK_PREVIEW_SIZE: u32 = 64;
-
-/// An in-flight click animation expressed in normalized coordinates relative to
-/// the recorded region, for live UI overlays.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ActiveClick {
-    /// Horizontal position relative to the recorded region (`0.0..=1.0` inside).
-    pub x_ratio: f32,
-    /// Vertical position relative to the recorded region (`0.0..=1.0` inside).
-    pub y_ratio: f32,
-    /// Animation progress in `0.0..=1.0` over [`CLICK_DURATION`].
-    pub progress: f64,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct LiveClick {

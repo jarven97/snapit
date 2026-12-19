@@ -20,20 +20,23 @@ LEGACY_CAPS: dict[str, int] = {
 
 def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
-    crates = root / "crates"
     failures: list[str] = []
     seen: set[str] = set()
 
-    for path in sorted(crates.rglob("*.rs")):
-        rel = path.relative_to(root).as_posix()
-        seen.add(rel)
-        line_count = sum(1 for _ in path.open("rb"))
-        cap = LEGACY_CAPS.get(rel, DEFAULT_MAX_LINES)
-        if line_count > cap:
-            failures.append(
-                f"{rel}: {line_count} lines exceeds cap {cap} "
-                f"(split into smaller submodules instead of growing monoliths)"
-            )
+    for top in ("crates", "apps"):
+        base = root / top
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            seen.add(rel)
+            line_count = sum(1 for _ in path.open("rb"))
+            cap = LEGACY_CAPS.get(rel, DEFAULT_MAX_LINES)
+            if line_count > cap:
+                failures.append(
+                    f"{rel}: {line_count} lines exceeds cap {cap} "
+                    f"(split into smaller submodules instead of growing monoliths)"
+                )
 
     stale = sorted(set(LEGACY_CAPS) - seen)
     for rel in stale:

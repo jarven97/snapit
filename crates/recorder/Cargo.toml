@@ -7,13 +7,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-color_quant = "2.0"
-crc32fast = "1.5.5"
 gif = "0.14"
 image.workspace = true
 log.workspace = true
 png.workspace = true
 snapit-capture.workspace = true
+snapit-codec.workspace = true
 
 # MP4 goes through whatever encoder the OS ships, so no codec is compiled in.
 [target.'cfg(target_os = "macos")'.dependencies]

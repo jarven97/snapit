@@ -4,9 +4,9 @@ use std::{sync::mpsc::RecvTimeoutError, time::Duration};
 
 use anyhow::{Result, anyhow};
 use image::RgbaImage;
-use xcap::{DynamicRange, FrameBufferPool, FrameReceiver, HdrImage, Monitor, OutputSize};
+use xcap::{DynamicRange, FrameBufferPool, FrameReceiver, Monitor, OutputSize};
 
-use crate::Region;
+use crate::{HdrImage, Region, hdr_from_xcap};
 
 /// Live capture of a region (in monitor units) of one monitor.
 pub struct RegionCapturer {
@@ -151,7 +151,7 @@ impl LiveRecorder {
         match self.frames.recv_timeout(timeout) {
             Ok(frame) => {
                 let data = match frame.hdr {
-                    Some(hdr) => LiveFrameData::Hdr(hdr),
+                    Some(hdr) => LiveFrameData::Hdr(hdr_from_xcap(hdr)),
                     None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
                         Some(image) => LiveFrameData::Sdr(image),
                         None => {

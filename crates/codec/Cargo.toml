@@ -1,0 +1,16 @@
+[package]
+name = "snapit-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+color_quant = "2.0"
+crc32fast = "1.5.5"
+gif = "0.14"
+image.workspace = true
+log.workspace = true
+png.workspace = true
+snapit-core.workspace = true

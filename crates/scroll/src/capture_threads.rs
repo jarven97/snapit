@@ -41,7 +41,15 @@ pub(crate) fn spawn_grab_thread(
     let grab_thread = thread::Builder::new()
         .name("snapit-scroll-grab".into())
         .spawn(move || {
+            struct CapturePoolRecycler(snapit_capture::FrameBufferPool);
+            impl stitch::FrameBufferRecycler for CapturePoolRecycler {
+                fn recycle(&self, buffer: Vec<u8>) {
+                    self.0.recycle(buffer);
+                }
+            }
             let pool = snapit_capture::FrameBufferPool::new(XCAP_BUFFER_POOL_MAX);
+            let recycler: Arc<dyn stitch::FrameBufferRecycler> =
+                Arc::new(CapturePoolRecycler(pool.clone()));
             let live = match LiveRecorder::start_with_tuning(
                 monitor_id,
                 region,
@@ -79,7 +87,7 @@ pub(crate) fn spawn_grab_thread(
                         if w == 0 || h == 0 {
                             continue;
                         }
-                        let pooled = stitch::PooledImage::new(img, Some(pool.clone()));
+                        let pooled = stitch::PooledImage::new(img, Some(recycler.clone()));
                         if grab_paused.load(Ordering::Relaxed) {
                             continue;
                         }

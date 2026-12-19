@@ -1,0 +1,22 @@
+[package]
+name = "snapit-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+log.workspace = true
+rust-i18n.workspace = true
+snapit-annotate.workspace = true
+snapit-codec.workspace = true
+snapit-core.workspace = true
+snapit-platform.workspace = true
+snapit-stitch.workspace = true
+snapit-store.workspace = true
+sys-locale.workspace = true

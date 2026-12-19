@@ -1,15 +1,20 @@
 use std::{
     borrow::Cow,
     fs::{File, OpenOptions},
-    io::{BufWriter, Seek, SeekFrom, Write},
+    io::{BufWriter, Write},
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result, anyhow};
-use png::{BitDepth, ColorType, Compression, DisposeOp, Encoder};
+use anyhow::{Context as _, Result};
+use png::{BitDepth, ColorType, Compression, Encoder};
 use snapit_capture::RgbaImage;
+use snapit_codec::{
+    apng::{ApngWriter, write_frame},
+    gif_encode::{DirtyRect, dirty_rect},
+    scale,
+};
 
-use super::{DirtyRect, PendingFrame, dirty_rect, video};
+use super::PendingFrame;
 
 pub(crate) fn encode(
     receiver: std::sync::mpsc::Receiver<PendingFrame>,
@@ -99,147 +104,9 @@ pub(crate) fn encode(
 }
 
 fn prepared(image: &Arc<RgbaImage>, max_width: Option<u32>) -> Option<Arc<RgbaImage>> {
-    match video::prepare(image, max_width) {
+    match scale::prepare(image, max_width) {
         Cow::Borrowed(_) => Some(Arc::clone(image)),
         Cow::Owned(image) => Some(Arc::new(image)),
-    }
-}
-
-fn write_frame<W: Write>(
-    writer: &mut png::Writer<W>,
-    image: &RgbaImage,
-    region: Option<DirtyRect>,
-    duration: std::time::Duration,
-    pixels: &mut Vec<u8>,
-) -> Result<()> {
-    let (x, y, width, height) = region.map_or((0, 0, image.width(), image.height()), |rect| {
-        (rect.x, rect.y, rect.width, rect.height)
-    });
-    let (numerator, denominator) = delay(duration);
-    // Clear retained offsets before png::Writer validates a new frame size.
-    writer
-        .reset_frame_position()
-        .context("failed to reset APNG frame position")?;
-    writer
-        .set_frame_dimension(width, height)
-        .context("failed to set APNG frame dimensions")?;
-    writer
-        .set_frame_position(x, y)
-        .context("failed to set APNG frame position")?;
-    writer
-        .set_dispose_op(DisposeOp::None)
-        .context("failed to set APNG disposal")?;
-    writer
-        .set_blend_op(png::BlendOp::Source)
-        .context("failed to set APNG blending")?;
-    writer
-        .set_frame_delay(numerator, denominator)
-        .context("failed to set APNG frame delay")?;
-    let row_bytes = width as usize * 4;
-    pixels.clear();
-    pixels.reserve(width as usize * height as usize * 4);
-    for row in y..y + height {
-        let start = row as usize * image.width() as usize * 4 + x as usize * 4;
-        pixels.extend_from_slice(&image.as_raw()[start..start + row_bytes]);
-    }
-    writer
-        .write_image_data(&pixels[..])
-        .context("failed to write APNG pixels")?;
-    Ok(())
-}
-
-fn delay(duration: std::time::Duration) -> (u16, u16) {
-    let milliseconds = duration.as_millis().max(1);
-    if milliseconds <= u16::MAX as u128 {
-        (milliseconds as u16, 1_000)
-    } else if milliseconds <= u16::MAX as u128 * 10 {
-        ((milliseconds / 10) as u16, 10)
-    } else {
-        ((milliseconds / 1_000).clamp(1, u16::MAX as u128) as u16, 1)
-    }
-}
-
-struct ApngWriter<W: Write> {
-    inner: W,
-    written: u64,
-    prefix: Vec<u8>,
-    animation_control: Option<AnimationControlPatch>,
-}
-
-struct AnimationControlPatch {
-    frames: u64,
-    crc: u64,
-}
-
-impl<W: Write> ApngWriter<W> {
-    fn new(inner: W) -> Self {
-        Self {
-            inner,
-            written: 0,
-            prefix: Vec::new(),
-            animation_control: None,
-        }
-    }
-
-    fn observe(&mut self, bytes: &[u8]) {
-        if self.animation_control.is_some() {
-            return;
-        }
-        self.prefix.extend_from_slice(bytes);
-        if let Some(at) = self.prefix.windows(4).position(|chunk| chunk == b"acTL") {
-            let start = self.written - self.prefix.len() as u64;
-            let frames = start + at as u64 + 4;
-            self.animation_control = Some(AnimationControlPatch {
-                frames,
-                crc: frames + 8,
-            });
-            self.prefix.clear();
-        }
-    }
-}
-
-impl<W: Write> Write for ApngWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let count = self.inner.write(bytes)?;
-        self.written += count as u64;
-        self.observe(&bytes[..count]);
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-impl ApngWriter<BufWriter<File>> {
-    fn patch_frame_count(&mut self, frames: u32) -> Result<()> {
-        let offset = self
-            .animation_control
-            .as_ref()
-            .ok_or_else(|| anyhow!("APNG animation control chunk was not written"))?;
-        self.inner
-            .seek(SeekFrom::Start(offset.frames))
-            .context("failed to seek to the APNG frame count")?;
-        self.inner
-            .write_all(&frames.to_be_bytes())
-            .context("failed to patch the APNG frame count")?;
-        self.inner
-            .seek(SeekFrom::Start(offset.crc))
-            .context("failed to seek to the APNG frame count CRC")?;
-        let mut hasher = crc32fast::Hasher::new();
-        hasher.update(b"acTL");
-        hasher.update(&frames.to_be_bytes());
-        hasher.update(&0u32.to_be_bytes());
-        self.inner
-            .write_all(&hasher.finalize().to_be_bytes())
-            .context("failed to patch the APNG frame count CRC")?;
-        self.inner
-            .seek(SeekFrom::End(0))
-            .context("failed to restore the APNG write position")?;
-        self.inner
-            .flush()
-            .context("failed to flush the APNG frame count")?;
-        Ok(())
     }
 }
 
@@ -256,23 +123,7 @@ mod tests {
     use super::super::{FrameData, FrameSink, RecordFormat};
     use super::*;
     use png::{Decoder, Transformations};
-    use std::io::{BufReader, Cursor};
-
-    #[test]
-    fn frame_count_is_patched_from_the_chunk_type() {
-        let mut writer = ApngWriter::new(Cursor::new(Vec::new()));
-        writer.write_all(b"\x89PNG\r\n\x1a\nacTLxxxx").unwrap();
-        assert_eq!(
-            writer.animation_control.as_ref().map(|patch| patch.frames),
-            Some(12)
-        );
-    }
-
-    #[test]
-    fn delays_are_nonzero_and_millisecond_precise() {
-        assert_eq!(delay(std::time::Duration::ZERO), (1, 1_000));
-        assert_eq!(delay(std::time::Duration::from_millis(83)), (83, 1_000));
-    }
+    use std::io::BufReader;
 
     #[test]
     fn moving_dirty_rects_do_not_reuse_previous_offsets() {
