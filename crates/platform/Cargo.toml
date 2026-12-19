@@ -1,0 +1,12 @@
+[package]
+name = "snapit-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Cross-platform host capability and backend abstraction boundary for SnapIt UI"
+
+[dependencies]
+gpui-kit.workspace = true
+thiserror = "2"

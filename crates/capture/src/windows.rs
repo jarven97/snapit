@@ -3,47 +3,7 @@
 //! [`all`] returns windows in *global* monitor units (the same space as
 //! `MonitorInfo::{x,y}`), ordered front-to-back.
 
-use crate::{MonitorInfo, Region};
-
-/// An on-screen window snapshot.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct WindowInfo {
-    /// Global monitor units, matching `MonitorInfo::{x,y}`.
-    pub region: Region,
-    /// Platform window id (CGWindowNumber or HWND).
-    pub id: u64,
-    /// Owning process id; 0 when the platform does not report one.
-    pub pid: u32,
-}
-
-impl WindowInfo {
-    pub fn new(region: Region, id: u64, pid: u32) -> Self {
-        Self { region, id, pid }
-    }
-}
-
-/// Clip global window rectangles to one monitor and make them monitor-relative.
-pub(crate) fn clip_to_monitor(windows: &[WindowInfo], monitor: &MonitorInfo) -> Vec<WindowInfo> {
-    let mx = monitor.x as f32;
-    let my = monitor.y as f32;
-    let mw = monitor.width as f32;
-    let mh = monitor.height as f32;
-    windows
-        .iter()
-        .filter_map(|w| {
-            let r = w.region;
-            let x = r.x.max(mx);
-            let y = r.y.max(my);
-            let right = (r.x + r.width).min(mx + mw);
-            let bottom = (r.y + r.height).min(my + mh);
-            (right - x >= 1.0 && bottom - y >= 1.0).then(|| WindowInfo {
-                region: Region::new(x - mx, y - my, right - x, bottom - y),
-                ..*w
-            })
-        })
-        .collect()
-}
+use crate::WindowInfo;
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -85,7 +45,7 @@ mod imp {
         CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
     };
 
-    use crate::{Region, windows::WindowInfo};
+    use crate::{Region, WindowInfo};
 
     fn dict_value(dict: &CFDictionary, key: &CFString) -> Option<*const c_void> {
         // SAFETY: `dict` is a valid CFDictionary reference and `key` is a valid
@@ -205,7 +165,7 @@ mod imp {
         core::BOOL,
     };
 
-    use crate::{Region, windows::WindowInfo};
+    use crate::{Region, WindowInfo};
 
     fn window_rect(hwnd: HWND) -> RECT {
         let mut rect = RECT::default();
@@ -305,18 +265,10 @@ pub(crate) fn all() -> Vec<WindowInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MonitorInfo, Region};
 
     fn monitor(x: i32, y: i32, width: u32, height: u32) -> MonitorInfo {
-        MonitorInfo {
-            id: 1,
-            name: String::new(),
-            x,
-            y,
-            width,
-            height,
-            scale_factor: 1.0,
-            is_primary: true,
-        }
+        MonitorInfo::new(1, "", x, y, width, height, 1.0, true)
     }
 
     fn window(x: f32, y: f32, width: f32, height: f32) -> WindowInfo {
@@ -331,7 +283,7 @@ mod tests {
             window(50.0, 0.0, 200.0, 200.0),    // overlaps top-left
             window(0.0, 0.0, 50.0, 50.0),       // fully outside
         ];
-        let clipped = clip_to_monitor(&windows, &monitor);
+        let clipped = crate::clip_windows_to_monitor(&windows, &monitor);
         assert_eq!(
             clipped,
             vec![
@@ -348,7 +300,7 @@ mod tests {
             window(10.0, 10.0, 100.0, 100.0),
             window(20.0, 20.0, 100.0, 100.0),
         ];
-        let clipped = clip_to_monitor(&windows, &monitor);
+        let clipped = crate::clip_windows_to_monitor(&windows, &monitor);
         assert_eq!(clipped[0].region.x, 10.0);
         assert_eq!(clipped[1].region.x, 20.0);
     }

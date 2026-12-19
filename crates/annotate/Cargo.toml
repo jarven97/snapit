@@ -1,0 +1,17 @@
+[package]
+name = "snapit-annotate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fontdue = "0.9"
+gpui-kit.workspace = true
+image.workspace = true
+log.workspace = true
+snapit-core.workspace = true
+snapit-store.workspace = true
+tiny-skia = "0.12"

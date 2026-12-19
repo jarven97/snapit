@@ -1,4 +1,5 @@
-//! Live scrolling screenshot capture session built on `snapit-capture`.
+//! Live native scrolling screenshot capture session built on `snapit-capture`
+//! and `snapit-stitch`.
 
 use std::{
     sync::{
@@ -11,21 +12,18 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use snapit_capture::{DiskImage, Region, RgbaImage};
+use snapit_capture::{DiskImage, Region};
+
+pub use snapit_stitch::*;
 
 mod auto_scroll;
 mod capture;
 mod capture_threads;
-pub mod paged_rows;
 pub mod scroller;
-pub mod stitch;
 #[cfg(test)]
 mod tests;
 
 pub use scroller::{AutoScrollError, ScrollSpeed, auto_scroll_available};
-pub use stitch::{
-    FeedOutcome, PreviewTile, ScrollDirection, ScrollWarning, StitchConfig, Stitcher,
-};
 
 use capture::capture_loop;
 
@@ -42,18 +40,6 @@ pub(crate) const AUTO_SCROLL_STALL_LIMIT: u32 = 5;
 pub(crate) const AUTO_SCROLL_QUEUE_BACKPRESSURE: usize = 6;
 pub(crate) const AUTO_SCROLL_REWIND_LIMIT: u32 = 6;
 pub(crate) const SETTLE_DRAIN_CAP: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScrollStatus {
-    #[default]
-    Starting,
-    Capturing,
-    AutoScrolling,
-    Paused,
-    ReachedEnd,
-    StoppedByUser,
-    Failed,
-}
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -98,29 +84,6 @@ impl ScrollStart {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ScrollSnapshot {
-    pub width: u32,
-    pub height: u32,
-    pub frame_height: u32,
-    pub frames: usize,
-    pub started: bool,
-    pub auto_scrolling: bool,
-    pub paused: bool,
-    pub status: ScrollStatus,
-    pub error: Option<String>,
-    pub warning: Option<ScrollWarning>,
-    pub direction: ScrollDirection,
-    pub auto_direction: ScrollDirection,
-    pub content_shift: u32,
-    pub preview_revision: u64,
-    pub preview: Option<PreviewTile>,
-    pub preview_range: (u32, u32),
-    pub viewport_origin_y: i64,
-    pub pause_frame: Option<Arc<RgbaImage>>,
-    pub pause_revision: u64,
 }
 
 pub(crate) enum ScrollCommand {
@@ -296,9 +259,7 @@ impl Drop for ScrollSession {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             let _ = self.cmd_tx.send(ScrollCommand::Discard);
-            // Detach rather than blocking a caller on a platform capture stop.
             drop(thread);
         }
     }
 }
-

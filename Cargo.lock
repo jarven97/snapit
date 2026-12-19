@@ -957,8 +957,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
  "serde",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -6837,11 +6839,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "snapit-annotate",
  "snapit-capture",
  "snapit-ocr",
+ "snapit-platform",
  "snapit-recorder",
  "snapit-scroll",
  "snapit-store",
+ "snapit-ui",
  "sys-locale",
  "tiny-skia",
  "tray-icon",
@@ -6849,11 +6854,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "snapit-capture"
+name = "snapit-annotate"
 version = "0.0.7"
 dependencies = [
  "anyhow",
  "fontdue",
+ "gpui-kit",
+ "image",
+ "log",
+ "snapit-core",
+ "snapit-store",
+ "tiny-skia",
+]
+
+[[package]]
+name = "snapit-capture"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
  "image",
  "log",
  "objc2 0.6.5",
@@ -6861,11 +6879,36 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "snapit-core",
+ "windows 0.62.2",
+ "xcap",
+]
+
+[[package]]
+name = "snapit-codec"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "color_quant 2.0.0",
+ "crc32fast",
+ "gif",
+ "image",
+ "log",
+ "png",
+ "snapit-core",
+]
+
+[[package]]
+name = "snapit-core"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "fontdue",
+ "image",
+ "log",
  "png",
  "tempfile",
  "tiny-skia",
- "windows 0.62.2",
- "xcap",
 ]
 
 [[package]]
@@ -6888,12 +6931,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapit-platform"
+version = "0.0.7"
+dependencies = [
+ "gpui-kit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "snapit-recorder"
 version = "0.0.7"
 dependencies = [
  "anyhow",
- "color_quant 2.0.0",
- "crc32fast",
  "gif",
  "image",
  "log",
@@ -6907,6 +6956,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "snapit-capture",
+ "snapit-codec",
  "windows 0.62.2",
 ]
 
@@ -6918,7 +6968,18 @@ dependencies = [
  "image",
  "log",
  "snapit-capture",
+ "snapit-stitch",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "snapit-stitch"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "image",
+ "log",
+ "snapit-core",
 ]
 
 [[package]]
@@ -6934,6 +6995,25 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "snapit-ui"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "image",
+ "log",
+ "rust-i18n",
+ "snapit-annotate",
+ "snapit-codec",
+ "snapit-core",
+ "snapit-platform",
+ "snapit-stitch",
+ "snapit-store",
+ "sys-locale",
 ]
 
 [[package]]

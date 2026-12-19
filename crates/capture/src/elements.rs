@@ -543,11 +543,7 @@ mod tests {
 
     #[test]
     fn dedupes_near_identical_rectangles() {
-        let window = WindowInfo {
-            region: Region::new(0.0, 0.0, 100.0, 100.0),
-            id: 1,
-            pid: 2,
-        };
+        let window = WindowInfo::new(Region::new(0.0, 0.0, 100.0, 100.0), 1, 2);
         assert_eq!(window.region, Region::new(0.0, 0.0, 100.0, 100.0));
         assert!(same(
             Region::new(1.0, 2.0, 3.0, 4.0),

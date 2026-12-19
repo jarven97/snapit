@@ -1,27 +1,12 @@
 //! Recording of a screen region to GIF, APNG or MP4.
 //!
-//! Frames are captured on a dedicated thread and handed to a [`FrameSink`],
+//! Frames are captured on a dedicated thread and handed to a [`FrameSink`].
 //! All three formats see the same capture loop, the same duplicate-frame
 //! dropping and the same duration cap; only the encoder differs, so a recording
 //! behaves identically whichever container is picked.
 //!
-//! GIF and APNG stream frames to a writer thread through a bounded queue, so
-//! memory stays bounded regardless of recording length. GIF quantizes with the
-//! `gif` crate; APNG writes lossless RGBA8 with the `png` crate. Consecutive
-//! identical frames are dropped; their time is folded into the previous frame,
-//! which for video becomes the previous sample's duration.
-//!
-//! Three things keep the GIF writer ahead of the capture clock: one NeuQuant
-//! palette trained on a sparse spatial sample (never per-frame
-//! `Frame::from_rgba_speed`), a lazily filled 7-bit RGB lookup table that makes
-//! mapping one array read per pixel, and partial frames — with `Keep` disposal,
-//! LZW only encodes the rectangle that changed. A palette refresh forces one
-//! full frame, since every index changes meaning. Ordered dithering softens the
-//! 256-colour banding without a per-pixel nearest-colour search.
-//!
-//! Frames are captured at the display's physical pixel resolution, matching
-//! still screenshots. `video::prepare` only downscales when a caller explicitly
-//! sets `max_width`; `image::imageops::resize(Triangle)` is never used.
+//! Pure cross-platform animation encoding (GIF/APNG), downscaling, and options
+//! types live in `snapit-codec` and are re-exported here for callers.
 
 use std::{
     path::{Path, PathBuf},
@@ -41,8 +26,6 @@ mod apng;
 mod capture_loop;
 use capture_loop::*;
 mod gif_encode;
-pub(crate) use gif_encode::{DirtyRect, dirty_rect};
-mod options;
 mod pointer;
 mod sink;
 pub(crate) use sink::{FrameData, FrameSink, PendingFrame};
@@ -53,8 +36,10 @@ use snapit_capture::RasterLayer;
 #[cfg(test)]
 mod tests;
 
-pub use options::{ClickEffect, ClickEffectGroup, RecordFormat, RecordOptions, RecordingSummary};
-pub use pointer::{ActiveClick, CLICK_COLOR, CLICK_DURATION, CLICK_PALETTE};
+pub use snapit_codec::{
+    ActiveClick, CLICK_COLOR, CLICK_DURATION, CLICK_PALETTE, ClickEffect, ClickEffectGroup,
+    RecordFormat, RecordOptions, RecordingSummary, encode_apng_bytes, encode_gif_bytes,
+};
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
@@ -68,7 +53,6 @@ const ANIMATION_QUEUE_BUDGET: usize = 128 * 1024 * 1024;
 #[cfg(target_os = "windows")]
 const WINDOWS_FIRST_FRAME_GRACE: Duration = Duration::from_millis(250);
 const FRAME_SAMPLE_GRID: u32 = 4;
-
 
 /// Pause bookkeeping shared by the UI thread and the capture thread.
 ///
@@ -196,10 +180,6 @@ impl Recorder {
             anyhow::bail!("recording output already exists: {}", output.display());
         }
         let requested_at = Instant::now();
-        // Surface a missing permission before threads spawn. A full-screen
-        // capture was used here only for this check; on macOS TCC answers the
-        // same question instantly, and the fall-back capture is now deferred
-        // to the rare path where the recorder never receives a frame.
         if !snapit_capture::screen_recording_granted() {
             return Err(anyhow!("screen recording permission is not granted"));
         }
@@ -208,9 +188,6 @@ impl Recorder {
         let paused = Arc::new(PauseClock::default());
         let frames = Arc::new(AtomicUsize::new(0));
         let live_clicks: pointer::LiveClicks = Arc::new(Mutex::new(Vec::new()));
-        // AVFoundation takes about a second to start delivering frames. Wait
-        // for the first one so the UI timer and the saved clip share an origin
-        // and the first second is not silently lost.
         let (ready_tx, ready_rx) = sync_channel::<StartReady>(1);
         let capture_thread = {
             let stop = stop.clone();
@@ -228,11 +205,7 @@ impl Recorder {
             };
             thread::Builder::new()
                 .name("snapit-capture".into())
-                .spawn(move || {
-                    // Windows monitor handles are raw `HMONITOR` pointers and are
-                    // not `Send`, so the recorder is built on the thread that uses it.
-                    capture_loop(job, Some(ready_tx))
-                })?
+                .spawn(move || capture_loop(job, Some(ready_tx)))?
         };
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -350,8 +323,6 @@ impl Recorder {
     /// Stop capturing and wait for the file to be fully written. Blocking.
     pub fn stop(mut self) -> Result<RecordingSummary> {
         let requested = Instant::now();
-        // Freeze the pause clock so stopping while paused reports the effective
-        // duration instead of one that keeps shrinking while the sinks flush.
         self.paused.set_paused(false);
         self.stop.store(true, Ordering::Relaxed);
         let capture_thread = self
@@ -366,22 +337,17 @@ impl Recorder {
             "recorder stop: capture thread joined after {:.1} ms",
             ms(requested.elapsed())
         );
-        Ok(RecordingSummary {
-            path: self.output.clone(),
-            format: self.format,
-            frames: self.frames.load(Ordering::Relaxed),
+        Ok(RecordingSummary::new(
+            self.output.clone(),
+            self.format,
+            self.frames.load(Ordering::Relaxed),
             duration,
             first_frame,
-        })
+        ))
     }
 
     /// Stop capturing and delete the container. No summary, no history, no
     /// clipboard: this is what "cancel" means to the UI.
-    ///
-    /// `stop` joins the sinks first, so their file handles are closed before
-    /// the temporary file is removed (Windows refuses to delete an open file).
-    /// Blocking, like [`Recorder::stop`]; the caller must run it off the UI
-    /// thread.
     pub fn discard(self) -> Result<()> {
         let path = self.output.clone();
         let stopped = self.stop();
@@ -409,4 +375,3 @@ impl Drop for Recorder {
         }
     }
 }
-

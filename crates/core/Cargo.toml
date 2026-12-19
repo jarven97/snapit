@@ -1,0 +1,17 @@
+[package]
+name = "snapit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+log.workspace = true
+png.workspace = true
+fontdue = "0.9"
+tiny-skia = "0.12"
+
+[dev-dependencies]
+tempfile = "3"

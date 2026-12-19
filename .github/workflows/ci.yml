@@ -53,6 +53,29 @@ jobs:
       - name: Clippy
         run: cargo clippy --no-deps --locked --workspace --all-targets -- -D warnings
 
+  wasm:
+    name: WebAssembly check (cross-platform crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain + wasm32 target
+        shell: bash
+        run: |
+          channel="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          rustup toolchain install "$channel" --profile minimal --target wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: snapit-wasm
+          cache-on-failure: true
+
+      - name: Check cross-platform crates on wasm32
+        run: |
+          cargo check --locked --target wasm32-unknown-unknown --lib \
+            -p snapit-core -p snapit-annotate -p snapit-stitch -p snapit-codec \
+            -p snapit-platform -p snapit-ui
+
   packaging:
     name: Validate release scripts
     runs-on: ubuntu-latest
