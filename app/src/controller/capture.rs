@@ -93,8 +93,10 @@ impl Controller {
         }
     }
 
-    /// Prompt for missing permissions on launch. `--background` launches stay
-    /// silent in the tray and only get guided when a capture starts.
+    /// Show the in-app permission guide on launch when required grants are
+    /// missing, without firing OS prompts upfront so the user isn't hit with
+    /// stacked system dialogs immediately after opening the app. `--background`
+    /// launches stay silent in the tray and only get guided when a capture starts.
     pub fn check_permissions_on_launch(&mut self, show_panel: bool, cx: &mut Context<Self>) {
         if !show_panel {
             return;
@@ -102,9 +104,6 @@ impl Controller {
         let missing = permissions::missing(AppSettings::get(cx).capture.element_snap_enabled());
         if missing.is_empty() {
             return;
-        }
-        for permission in &missing {
-            permissions::request(*permission);
         }
         self.open_panel(Panel::Permissions, cx);
     }

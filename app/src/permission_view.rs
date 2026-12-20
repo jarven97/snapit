@@ -105,6 +105,7 @@ fn permission_row(
                             .icon(IconName::ExternalLink)
                             .label(t!("permission.open_settings").to_string())
                             .on_click(cx.listener(move |_, _, _, _| {
+                                permissions::request(permission);
                                 permissions::open_settings(permission);
                             })),
                     )
