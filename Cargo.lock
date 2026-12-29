@@ -6774,6 +6774,7 @@ dependencies = [
  "tempfile",
  "tiny-skia",
  "web-time",
+ "windows 0.62.2",
 ]
 
 [[package]]

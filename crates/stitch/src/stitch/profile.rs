@@ -162,7 +162,7 @@ impl FrameProfile {
         } else {
             extract_band(0, &mut fine_luma, &mut row_grad, &mut row_edge_columns);
         }
-        #[cfg(not(feature = "parallel"))]
+        #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
         {
             extract_band(0, &mut fine_luma, &mut row_grad, &mut row_edge_columns);
         }
