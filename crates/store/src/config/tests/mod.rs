@@ -93,8 +93,7 @@ fn failed_update_keeps_the_previous_config_in_memory_and_on_disk() {
     let before = store.config().clone();
     let disk_before = std::fs::read_to_string(&path).unwrap();
 
-    // `write_atomic` uses config.tmp for config.toml.
-    std::fs::create_dir(path.with_extension("tmp")).unwrap();
+    let _fail = crate::fs::fail_writes_to(&path);
     let result = store.update(|config| {
         config.general.theme = ThemePreference::Dark;
         config.history.enabled = false;

@@ -12,6 +12,6 @@ fontdue = "0.9"
 gpui-kit.workspace = true
 image.workspace = true
 log.workspace = true
-snapit-core.workspace = true
-snapit-store.workspace = true
+snapit-core = { path = "../core", default-features = false }
+snapit-store = { path = "../store", default-features = false }
 tiny-skia = "0.12"

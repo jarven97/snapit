@@ -14,6 +14,7 @@ mod encode;
 mod hdr_decode;
 mod hdr_image;
 mod image_source;
+pub mod parallel;
 mod watermark;
 
 pub use atomic::atomic_write;

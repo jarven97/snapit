@@ -300,8 +300,7 @@ impl WatermarkSpec {
         } else {
             1.0
         };
-        #[cfg(not(target_family = "wasm"))]
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let stamp = self.compose_stamp(scale)?;
         let (stamp_w, stamp_h) = stamp.image.dimensions();
         let base = Arc::new(stamp.image);
@@ -319,15 +318,12 @@ impl WatermarkSpec {
             0,
             height,
         )?;
-        #[cfg(not(target_family = "wasm"))]
         log::info!(
             "watermark raster: canvas={width}x{height}, scale={scale:.3}, design_scale={design_scale:.3}, elements={}, tile={stamp_w}x{stamp_h}, tiles={}, {:.2} ms",
             self.elements.len(),
             layer.tiles.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        #[cfg(target_family = "wasm")]
-        let _ = (design_scale, stamp_w, stamp_h);
         Ok(layer)
     }
 

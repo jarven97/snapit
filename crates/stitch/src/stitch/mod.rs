@@ -101,11 +101,16 @@ pub struct PreviewTile {
 pub struct StitchConfig {
     /// Physical pixels per logical point.
     pub scale: f32,
+    /// Whether cold stitched segments may spill to temporary disk files.
+    pub spill_to_disk: bool,
 }
 
 impl Default for StitchConfig {
     fn default() -> Self {
-        Self { scale: 1.0 }
+        Self {
+            scale: 1.0,
+            spill_to_disk: cfg!(feature = "disk-spill"),
+        }
     }
 }
 
@@ -116,6 +121,11 @@ impl StitchConfig {
         } else {
             1.0
         };
+        self
+    }
+
+    pub fn with_spill_to_disk(mut self, enabled: bool) -> Self {
+        self.spill_to_disk = enabled;
         self
     }
 }
@@ -397,7 +407,7 @@ impl Stitcher {
         self.width = first.width;
         self.frame_height = first.height;
         self.frames = 1;
-        self.rows = PagedRows::new(first.width);
+        self.rows = PagedRows::new(first.width).with_spill_to_disk(self.config.spill_to_disk);
         self.rows.append_down(0, first_image.as_raw())?;
         self.below_rows = first.height;
         self.above_rows = 0;

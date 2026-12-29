@@ -428,7 +428,7 @@ fn copy_image_async(path: PathBuf, kind: EntryKind, serial_cell: Rc<Cell<u64>>, 
                 async move { clipboard::read_image_file(&path, format) }
             })
             .await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             if serial_cell.get() != serial {
                 return;
             }

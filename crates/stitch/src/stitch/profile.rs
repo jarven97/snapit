@@ -88,6 +88,24 @@ impl FrameProfile {
         let mut row_grad = vec![0.0_f32; h];
         let mut row_vert_grad = vec![0.0_f32; h];
         let mut row_edge_columns = vec![0u32; h];
+        if w == 0 || h == 0 || interior_w == 0 {
+            return Self {
+                width,
+                height,
+                grid,
+                fine_origin_x: interior.start,
+                fine_step,
+                fine_w,
+                fine_luma,
+                row_grad,
+                row_vert_grad,
+                row_edge_columns,
+                coarse_w: 0,
+                coarse_h: 0,
+                coarse_luma: Vec::new(),
+                coarse_vert_grad: Vec::new(),
+            };
+        }
 
         let extract_band = |y_start: usize,
                             luma_band: &mut [u8],
@@ -124,12 +142,9 @@ impl FrameProfile {
             }
         };
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if h >= 256 {
-            let threads = std::thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(4)
-                .clamp(2, 8);
+            let threads = snapit_core::parallel::worker_count(h);
             let rows_per_band = h.div_ceil(threads).max(1);
             std::thread::scope(|scope| {
                 for (band_idx, ((luma_band, grad_band), edge_band)) in fine_luma
@@ -147,7 +162,7 @@ impl FrameProfile {
         } else {
             extract_band(0, &mut fine_luma, &mut row_grad, &mut row_edge_columns);
         }
-        #[cfg(target_family = "wasm")]
+        #[cfg(not(feature = "parallel"))]
         {
             extract_band(0, &mut fine_luma, &mut row_grad, &mut row_edge_columns);
         }

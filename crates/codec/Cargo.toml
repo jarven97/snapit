@@ -13,4 +13,4 @@ gif = "0.14"
 image.workspace = true
 log.workspace = true
 png.workspace = true
-snapit-core.workspace = true
+snapit-core = { path = "../core", default-features = false }

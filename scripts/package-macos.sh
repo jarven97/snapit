@@ -265,7 +265,7 @@ sign_and_notarize() {
   local zip="$WORK/notarize.zip"
   local keychain_pw="ci"
 
-  ORIG_KEYCHAIN="$(security default-keychain 2>/dev/null | tr -d ' "')"
+  ORIG_KEYCHAIN="$(security default-keychain 2>/dev/null | sed -E 's/^[[:space:]]*"?//; s/"?[[:space:]]*$//')"
   KEYCHAIN="$WORK/build.keychain"
 
   security create-keychain -p "$keychain_pw" "$KEYCHAIN"

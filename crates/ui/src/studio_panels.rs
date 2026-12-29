@@ -16,7 +16,7 @@ use crate::{
     host::{HistoryCapabilities, ImageEditorCapabilities, SnapItUiHost},
     image_editor::{ImageEditorExport, ImageEditorView},
     pin_view::PinnedCard,
-    settings_view::{OcrModelPanelState, SettingsPage, SettingsView},
+    settings_view::{HotkeyAction, OcrModelPanelState, SettingsPage, SettingsView},
     watermark_editor::WatermarkEditor,
 };
 
@@ -52,6 +52,8 @@ pub struct StudioHistoryEntry {
     pub bytes: u64,
 }
 
+pub type LocaleChangeCallback = Rc<dyn Fn(&str)>;
+
 pub struct StudioState {
     pub config: Config,
     pub history: Vec<StudioHistoryEntry>,
@@ -61,7 +63,7 @@ pub struct StudioState {
     pub pending_request: Option<StudioPanelRequest>,
     /// Optional host callback invoked instead of mutating process-global locale
     /// when SnapIt panels run inside a multi-app embedded host.
-    pub on_locale_change: Option<Rc<dyn Fn(&str)>>,
+    pub on_locale_change: Option<LocaleChangeCallback>,
 }
 
 impl Default for StudioState {
@@ -247,12 +249,16 @@ impl SnapItUiHost for StudioSnapItHost {
         OcrModelPanelState::Unavailable("Local OCR models are desktop-only".to_string())
     }
 
-    fn hotkey_from_keystroke(&self, _stroke: &Keystroke) -> Result<String, String> {
-        Err("Global hotkeys are desktop-only".to_string())
+    fn hotkey_from_keystroke(&self, stroke: &Keystroke) -> Result<String, String> {
+        studio_hotkey_from_keystroke(stroke)
+    }
+
+    fn hotkey_check(&self, action: HotkeyAction, hotkeys: &snapit_store::Hotkeys) -> Result<(), String> {
+        studio_hotkey_check(action, hotkeys)
     }
 
     fn hotkey_unavailable_reason(&self, _cx: &App) -> Option<String> {
-        Some("Global hotkeys are desktop-only".to_string())
+        None
     }
 
     fn repo_url(&self) -> Option<String> {
@@ -531,7 +537,7 @@ pub(crate) fn synthesize_sample_editor_image() -> Arc<RgbaImage> {
 fn apply_studio_locale_change(
     prev_lang: &str,
     cfg: &Config,
-    on_locale_change: Option<&Rc<dyn Fn(&str)>>,
+    on_locale_change: Option<&LocaleChangeCallback>,
 ) {
     if cfg.general.language == prev_lang {
         return;
@@ -541,6 +547,120 @@ fn apply_studio_locale_change(
     } else {
         crate::i18n::apply(cfg);
     }
+}
+
+const STUDIO_SHIFTED_SYMBOLS: &str = "~!@#$%^&*()_+{}|:\"<>?";
+const STUDIO_PLAIN_SYMBOLS: &str = "`1234567890-=[]\\;',./";
+
+fn normalize_studio_hotkey_key(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    match lower.as_str() {
+        "å" => "a".to_owned(),
+        "∫" | "ı" => "b".to_owned(),
+        "ç" => "c".to_owned(),
+        "∂" | "î" => "d".to_owned(),
+        "´" => "e".to_owned(),
+        "ƒ" | "ï" => "f".to_owned(),
+        "©" | "˝" => "g".to_owned(),
+        "˙" | "ó" => "h".to_owned(),
+        "ˆ" => "i".to_owned(),
+        "∆" | "ô" => "j".to_owned(),
+        "˚" | "" => "k".to_owned(),
+        "¬" | "ò" => "l".to_owned(),
+        "µ" | "â" => "m".to_owned(),
+        "˜" => "n".to_owned(),
+        "ø" => "o".to_owned(),
+        "π" | "∏" => "p".to_owned(),
+        "œ" => "q".to_owned(),
+        "®" | "‰" => "r".to_owned(),
+        "ß" | "í" => "s".to_owned(),
+        "†" | "ˇ" => "t".to_owned(),
+        "¨" => "u".to_owned(),
+        "√" | "◊" => "v".to_owned(),
+        "∑" | "„" => "w".to_owned(),
+        "≈" | "˛" => "x".to_owned(),
+        "¥" | "á" => "y".to_owned(),
+        "Ω" | "ω" | "¸" => "z".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn studio_hotkey_from_keystroke(stroke: &Keystroke) -> Result<String, String> {
+    let mut held = stroke.modifiers;
+    if held.function {
+        return Err(t!("hotkey.error.fn").to_string());
+    }
+    let mut key = normalize_studio_hotkey_key(&stroke.key);
+    if key.len() == 1
+        && let Some(ix) = STUDIO_SHIFTED_SYMBOLS.find(&key)
+    {
+        key = STUDIO_PLAIN_SYMBOLS[ix..ix + 1].to_string();
+        held.shift = true;
+    }
+    if !(held.control || held.alt || held.shift || held.platform) {
+        return Err(t!("hotkey.error.need_modifier").to_string());
+    }
+    key.make_ascii_uppercase();
+    let mut tokens = Vec::new();
+    if held.control {
+        tokens.push("Ctrl");
+    }
+    if held.alt {
+        tokens.push("Alt");
+    }
+    if held.shift {
+        tokens.push("Shift");
+    }
+    if held.platform {
+        tokens.push(if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Super"
+        });
+    }
+    tokens.push(&key);
+    Ok(tokens.join("+"))
+}
+
+fn canonical_hotkey_id(binding: &str) -> Option<(bool, bool, bool, bool, String)> {
+    let trimmed = binding.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut platform = false;
+    let mut key: Option<String> = None;
+    for token in trimmed.split('+').map(str::trim).filter(|t| !t.is_empty()) {
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" => alt = true,
+            "shift" => shift = true,
+            "cmd" | "command" | "meta" | "super" | "platform" => platform = true,
+            other => key = Some(normalize_studio_hotkey_key(other)),
+        }
+    }
+    let key = key?;
+    Some((ctrl, alt, shift, platform, key))
+}
+
+fn studio_hotkey_check(
+    action: HotkeyAction,
+    hotkeys: &snapit_store::Hotkeys,
+) -> Result<(), String> {
+    let Some(target) = canonical_hotkey_id(action.binding(hotkeys)) else {
+        return Ok(());
+    };
+    if !(target.0 || target.1 || target.2 || target.3) {
+        return Err(t!("hotkey.error.modifier").to_string());
+    }
+    if let Some(other) = HotkeyAction::ALL.into_iter().find(|other| {
+        *other != action && canonical_hotkey_id(other.binding(hotkeys)) == Some(target.clone())
+    }) {
+        return Err(t!("hotkey.error.conflict", action = other.label()).to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

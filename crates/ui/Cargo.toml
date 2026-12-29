@@ -6,6 +6,14 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+default = ["desktop-assets", "parallel", "system-fonts", "disk-spill", "discover"]
+desktop-assets = []
+parallel = ["snapit-core/parallel", "snapit-stitch/parallel"]
+system-fonts = ["snapit-core/system-fonts"]
+disk-spill = ["snapit-stitch/disk-spill"]
+discover = ["snapit-store/discover"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
@@ -15,8 +23,8 @@ log.workspace = true
 rust-i18n.workspace = true
 snapit-annotate.workspace = true
 snapit-codec.workspace = true
-snapit-core.workspace = true
+snapit-core = { path = "../core", default-features = false }
 snapit-platform.workspace = true
-snapit-stitch.workspace = true
-snapit-store.workspace = true
+snapit-stitch = { path = "../stitch", default-features = false }
+snapit-store = { path = "../store", default-features = false }
 sys-locale.workspace = true

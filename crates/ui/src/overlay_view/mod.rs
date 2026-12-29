@@ -47,18 +47,24 @@ pub trait VideoRecorderDriver: Send + Sync {
     fn cancel(&self);
 }
 
+pub type OverlayCaptureCallback =
+    Arc<dyn Fn(RgbaImage, Bounds<Pixels>, f32, &mut Window, &mut App) + Send + Sync>;
+pub type OverlayCloseCallback = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+pub type OverlayToastCallback = Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>;
+pub type OverlayLiveCaptureCallback = Arc<dyn Fn(bool) + Send + Sync>;
+pub type OverlayAutoScrollCallback = Arc<dyn Fn(Point<Pixels>, f32) + Send + Sync>;
+
 /// Host shell callbacks invoked by [`SnapItOverlayView`] on completion or toast updates.
 pub struct OverlayCallbacks {
-    pub on_pin: Arc<dyn Fn(RgbaImage, Bounds<Pixels>, f32, &mut Window, &mut App) + Send + Sync>,
-    pub on_capture:
-        Option<Arc<dyn Fn(RgbaImage, Bounds<Pixels>, f32, &mut Window, &mut App) + Send + Sync>>,
-    pub on_close: Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>,
-    pub on_toast: Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>,
+    pub on_pin: OverlayCaptureCallback,
+    pub on_capture: Option<OverlayCaptureCallback>,
+    pub on_close: OverlayCloseCallback,
+    pub on_toast: OverlayToastCallback,
     pub video_recorder: Option<Arc<dyn VideoRecorderDriver>>,
     /// Optional hook notified when live continuous frame capture (scroll / recording) starts or stops.
-    pub on_live_capture_changed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    pub on_live_capture_changed: Option<OverlayLiveCaptureCallback>,
     /// Optional hook to inject a synthetic wheel scroll at `(point, delta_y)` for auto-scrolling.
-    pub on_auto_scroll: Option<Arc<dyn Fn(Point<Pixels>, f32) + Send + Sync>>,
+    pub on_auto_scroll: Option<OverlayAutoScrollCallback>,
 }
 
 pub(super) struct LiveVideoSession {
@@ -71,7 +77,7 @@ pub(super) struct LiveVideoSession {
 
 pub(super) enum ActiveSession {
     Still,
-    Scroll(LiveScrollSession),
+    Scroll(Box<LiveScrollSession>),
     Record(LiveRecordSession),
     Video(LiveVideoSession),
 }

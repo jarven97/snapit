@@ -186,8 +186,9 @@ resolve_bundle_target() {
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$ROOT/macos/Info.plist" "$CONTENTS/Info.plist"
 if [[ -x /usr/libexec/PlistBuddy ]]; then
+  BUNDLE_VERSION="${VERSION%%[-+]*}"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$CONTENTS/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUNDLE_VERSION:-$VERSION}" "$CONTENTS/Info.plist"
 fi
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 cp "$BIN" "$CONTENTS/MacOS/SnapIt"

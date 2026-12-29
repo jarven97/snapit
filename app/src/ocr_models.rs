@@ -367,13 +367,19 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
         .context("failed to run /usr/bin/ditto")?;
 
     #[cfg(target_os = "windows")]
-    let output = updater::hidden_command("tar.exe")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest)
-        .output()
-        .context("failed to run tar.exe")?;
+    let output = {
+        let tar = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
+            .filter(|tar| tar.is_file())
+            .ok_or_else(|| anyhow::anyhow!("tar.exe not found in System32"))?;
+        updater::hidden_command(tar)
+            .arg("-xf")
+            .arg(archive)
+            .arg("-C")
+            .arg(dest)
+            .output()
+            .context("failed to run System32\\tar.exe")?
+    };
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let output = Command::new("unzip")

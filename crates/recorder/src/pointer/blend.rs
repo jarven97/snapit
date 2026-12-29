@@ -228,7 +228,14 @@ pub(super) fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f6
             return None;
         }
         let width = mask.bmWidth.max(1);
-        let height = mask.bmHeight.max(1);
+        // For monochrome cursors (null hbmColor), Win32 packs both AND and XOR
+        // masks vertically into hbmMask so its bitmap height is 2x the cursor height.
+        let raw_height = if icon.hbmColor.is_invalid() && mask.bmHeight >= 2 {
+            mask.bmHeight / 2
+        } else {
+            mask.bmHeight
+        };
+        let height = raw_height.max(1);
         let byte_len = checked_dib_size(width, height)?;
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {

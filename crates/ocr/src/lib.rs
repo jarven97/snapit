@@ -110,7 +110,7 @@ pub fn recognize_rows(
     if width == 0 || height == 0 {
         return Ok(Vec::new());
     }
-    let row_bytes = width as usize * 4;
+    let row_bytes = (width as usize).saturating_mul(4);
     let strip_height = STRIP_HEIGHT
         .min((STRIP_BYTES / row_bytes.max(1)) as u32)
         .max(1);

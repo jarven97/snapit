@@ -2,7 +2,6 @@
 
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -98,7 +97,7 @@ pub struct HistoryView {
     search_input: Entity<InputState>,
     search_query: String,
     cached_generation: Option<u64>,
-    cached_entries: Arc<Vec<HistoryItem>>,
+    cached_entries: Rc<Vec<HistoryItem>>,
     scroll_handle: UniformListScrollHandle,
     image_cache: Entity<RetainAllImageCache>,
     _subscriptions: Vec<Subscription>,
@@ -139,7 +138,7 @@ impl HistoryView {
             search_input,
             search_query: String::new(),
             cached_generation: None,
-            cached_entries: Arc::new(Vec::new()),
+            cached_entries: Rc::new(Vec::new()),
             scroll_handle: UniformListScrollHandle::new(),
             image_cache: RetainAllImageCache::new(cx),
             _subscriptions: subscriptions,
@@ -489,7 +488,7 @@ impl Render for HistoryView {
         let tokens = parse_search_tokens(&self.search_query);
         let snapshot = self.host.history_snapshot(cx);
         if self.cached_generation != Some(snapshot.generation) {
-            self.cached_entries = Arc::new(snapshot.entries);
+            self.cached_entries = Rc::new(snapshot.entries);
             self.cached_generation = Some(snapshot.generation);
         }
         let matching: Vec<usize> = self

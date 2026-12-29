@@ -298,22 +298,26 @@ pub fn scroll_status_info(snap: &ScrollSnapshot) -> ScrollStatusInfo {
     }
 }
 
+pub type ScrollBarToolCallback = Rc<dyn Fn(Tool, &ClickEvent, &mut Window, &mut App)>;
+pub type ScrollBarClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type ScrollBarDragCallback = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+
 /// Callbacks wired into [`render_scroll_bar_card`].
 pub struct ScrollBarCallbacks {
-    pub on_select_tool: Rc<dyn Fn(Tool, &ClickEvent, &mut Window, &mut App)>,
-    pub on_undo: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_clear: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_auto_up: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_auto_down: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_toggle_preview: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_reset: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_edit: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_ocr: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_pin: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_save: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_cancel: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_copy: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_drag: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>,
+    pub on_select_tool: ScrollBarToolCallback,
+    pub on_undo: ScrollBarClickCallback,
+    pub on_clear: ScrollBarClickCallback,
+    pub on_auto_up: ScrollBarClickCallback,
+    pub on_auto_down: ScrollBarClickCallback,
+    pub on_toggle_preview: ScrollBarClickCallback,
+    pub on_reset: ScrollBarClickCallback,
+    pub on_edit: ScrollBarClickCallback,
+    pub on_ocr: ScrollBarClickCallback,
+    pub on_pin: ScrollBarClickCallback,
+    pub on_save: ScrollBarClickCallback,
+    pub on_cancel: ScrollBarClickCallback,
+    pub on_copy: ScrollBarClickCallback,
+    pub on_drag: ScrollBarDragCallback,
 }
 
 /// Unified scrolling-capture control bar card shared by the floating desktop

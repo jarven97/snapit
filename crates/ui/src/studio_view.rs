@@ -32,11 +32,13 @@ use crate::{
     watermark_editor::WatermarkEditor,
 };
 
+type StartModeCallback = Arc<dyn Fn(CaptureMode, &mut Window, &mut gpui_kit::App) + Send + Sync>;
+
 /// SnapIt Studio view: mode launcher plus shared History, Image Editor,
 /// Settings, and Watermark Editor panels, completely decoupled from OS backends.
 pub struct SnapItStudioView {
     host: Arc<dyn SnapItHost>,
-    on_start_mode: Arc<dyn Fn(CaptureMode, &mut Window, &mut gpui_kit::App) + Send + Sync>,
+    on_start_mode: StartModeCallback,
     pinned_cards: Vec<PinnedCard>,
     state: Rc<RefCell<StudioState>>,
     active_tab: StudioTab,
@@ -358,7 +360,7 @@ impl SnapItStudioView {
                             .w_full()
                             .flex_wrap()
                             .gap_3()
-                            .children(self.pinned_cards.iter().cloned().map(|card| {
+                            .children(self.pinned_cards.iter().map(|card| {
                                 let card_for_dl = card.clone();
                                 let rgba_for_edit = Arc::clone(&card.rgba);
                                 v_flex()

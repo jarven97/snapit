@@ -5,20 +5,19 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["discover"]
+discover = ["dep:directories"]
+
 [dependencies]
 anyhow.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+directories = { version = "6", optional = true }
 image.workspace = true
 log.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-directories = "6"
-
-[target.'cfg(target_family = "wasm")'.dependencies]
-chrono = { workspace = true, features = ["serde", "wasmbind"] }
 
 [dev-dependencies]
 tempfile = "3"

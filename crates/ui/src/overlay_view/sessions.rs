@@ -35,7 +35,7 @@ impl SnapItOverlayView {
             return;
         };
         self.selection = Some(region);
-        self.session = ActiveSession::Scroll(session);
+        self.session = ActiveSession::Scroll(Box::new(session));
         self.set_live_capture(true);
         self.spawn_live_ticker(Duration::from_millis(200), cx);
         cx.notify();

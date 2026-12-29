@@ -73,11 +73,11 @@ impl AssetSource for AppAssets {
         if let Some(bytes) = Self::load_extra(path)? {
             return Ok(Some(bytes));
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(feature = "desktop-assets")]
         {
             gpui_kit::assets::Assets.load(path)
         }
-        #[cfg(target_family = "wasm")]
+        #[cfg(not(feature = "desktop-assets"))]
         {
             Ok(None)
         }
@@ -86,7 +86,7 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         #[allow(unused_mut)]
         let mut paths = Self::list_extra(path)?;
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(feature = "desktop-assets")]
         {
             paths.extend(gpui_kit::assets::Assets.list(path)?);
         }

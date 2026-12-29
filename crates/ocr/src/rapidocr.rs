@@ -324,19 +324,15 @@ pub fn library_candidates() -> Vec<PathBuf> {
         }
     }
 
+    #[cfg(debug_assertions)]
     if let Some(triple) = vendor_target_dir() {
         let manifest_vendor = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../vendor/rapidocrlite")
             .join(triple)
             .join(filename);
         paths.push(manifest_vendor);
-
-        if let Ok(cwd) = std::env::current_dir() {
-            paths.push(cwd.join("vendor/rapidocrlite").join(triple).join(filename));
-        }
     }
 
-    paths.push(PathBuf::from(filename));
     paths
 }
 

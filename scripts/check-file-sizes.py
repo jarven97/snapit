@@ -23,7 +23,7 @@ def main() -> int:
     failures: list[str] = []
     seen: set[str] = set()
 
-    for top in ("crates", "apps"):
+    for top in ("crates", "app"):
         base = root / top
         if not base.exists():
             continue

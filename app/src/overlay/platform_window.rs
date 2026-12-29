@@ -179,13 +179,23 @@ pub(super) mod macos_window {
         };
         // GPUI's frame source can remain stopped for a window created hidden.
         // Run its AppKit display callback after the current update releases App.
-        let _native_window =
-            unsafe { Retained::retain(native_window) }.expect("live overlay window");
+        let (retained_view, retained_window) = unsafe {
+            (
+                Retained::retain(native_view).expect("live overlay view"),
+                Retained::retain(native_window).expect("live overlay window"),
+            )
+        };
         cx.foreground_executor()
             .spawn(async move {
+                let view_ptr = Retained::as_ptr(&retained_view).cast_mut();
+                let window_ptr = Retained::as_ptr(&retained_window).cast_mut();
                 unsafe {
+                    let attached_window: *mut AnyObject = msg_send![view_ptr, window];
+                    if attached_window != window_ptr {
+                        return;
+                    }
                     let _: () = msg_send![
-                        native_view,
+                        view_ptr,
                         displayLayer: std::ptr::null_mut::<AnyObject>()
                     ];
                 }

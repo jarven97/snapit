@@ -392,15 +392,22 @@ pub fn append_export_actions(
             )
             .on_click(on_cancel),
         )
-        .child(
-            Button::new(SharedString::from(format!("{id_prefix}-copy")))
-                .small()
-                .primary()
-                .icon(IconName::Copy)
-                .tooltip(labels.copy.clone())
-                .accessibility_label(labels.copy)
-                .disabled(export_disabled)
-                .on_click(on_copy),
+        .content(
+            div()
+                .flex()
+                .items_center()
+                .h_6()
+                .child(
+                    Button::new(SharedString::from(format!("{id_prefix}-copy")))
+                        .small()
+                        .compact()
+                        .primary()
+                        .icon(IconName::Copy)
+                        .tooltip(labels.copy.clone())
+                        .accessibility_label(labels.copy)
+                        .disabled(export_disabled)
+                        .on_click(on_copy),
+                ),
         )
 }
 

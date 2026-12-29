@@ -94,7 +94,7 @@ pub(super) fn api_source(repo: &str) -> Result<Source> {
 /// they do not share the API's anonymous rate limit.
 pub(super) fn web_source(repo: &str) -> Result<Source> {
     let feed = get_text(&format!("https://github.com/{repo}/releases.atom"))?;
-    let tags = atom_tags(&feed);
+    let tags = atom_tags(&feed, repo);
     let tag = newest_tag(&tags).ok_or_else(|| UpdateError::new("update.error.releases"))?;
     let html = get_text(&format!(
         "https://github.com/{repo}/releases/expanded_assets/{tag}"
@@ -160,12 +160,13 @@ pub(super) fn newest_release(entries: &[ReleaseEntry]) -> Option<Source> {
     })
 }
 
-/// Release tags linked by the Atom feed, in feed order.
-pub(super) fn atom_tags(feed: &str) -> Vec<String> {
+/// Release tags linked by the Atom feed for `repo`, in feed order.
+pub(super) fn atom_tags(feed: &str, repo: &str) -> Vec<String> {
+    let needle = format!("/{repo}/releases/tag/");
     let mut tags = Vec::new();
     let mut rest = feed;
-    while let Some(at) = rest.find("/releases/tag/") {
-        rest = &rest[at + "/releases/tag/".len()..];
+    while let Some(at) = rest.find(&needle) {
+        rest = &rest[at + needle.len()..];
         let end = rest.find('"').unwrap_or(rest.len());
         let tag = &rest[..end];
         if parse_version(tag).is_some() && !tags.iter().any(|t| t == tag) {

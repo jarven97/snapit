@@ -1,8 +1,11 @@
 use crate::HdrImage;
 
+#[cfg(feature = "system-fonts")]
 use super::blend::blend_straight_rgba_pixel;
 use super::layout::layout_tiles;
-use super::render::{fit_image_dimensions, render_image, render_text};
+use super::render::fit_image_dimensions;
+#[cfg(feature = "system-fonts")]
+use super::render::{render_image, render_text};
 use super::*;
 
 #[test]
@@ -24,6 +27,7 @@ fn half_conversion_rounds_subnormals_and_saturates() {
     }
 }
 
+#[cfg(feature = "system-fonts")]
 fn sample_text(content: &str) -> TextWatermark {
     TextWatermark {
         content: content.to_string(),
@@ -63,12 +67,14 @@ fn image_fit_obeys_the_pixel_budget_without_independent_clamping() {
     }
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn overlong_text_returns_an_error_instead_of_dropping_glyphs() {
     let error = render_text(&sample_text(&"W".repeat(10_000)), 1.0, 1.0).unwrap_err();
     assert!(error.to_string().contains("text canvas exceeds"));
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn text_watermark_raster_has_visible_colored_pixels() {
     let spec = WatermarkSpec {
@@ -93,6 +99,7 @@ fn text_watermark_raster_has_visible_colored_pixels() {
     );
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn tiled_rows_match_full_rasterization_across_strip_boundaries() {
     let spec = WatermarkSpec {
@@ -234,6 +241,7 @@ fn row_rasterization_counts_an_oversized_base_in_each_column() {
     assert!(error.to_string().contains("too many tiles"), "{error:#}");
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn multi_element_stamp_composites_texts_and_images_in_z_order() {
     let red_image = Arc::new(RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255])));
@@ -309,6 +317,7 @@ fn multi_element_stamp_composites_texts_and_images_in_z_order() {
     }
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn text_effects_and_multiline_and_image_corners_render_cleanly() {
     let single = render_text(&sample_text("A"), 1.0, 1.0).unwrap();

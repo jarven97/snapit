@@ -630,7 +630,7 @@ mod imp {
                 if pid != own_pid && IsWindowVisible(hwnd).as_bool() && contains_point {
                     return Some(hwnd);
                 }
-                hwnd = GetWindow(hwnd, GW_HWNDPREV).ok()?;
+                hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
             }
         }
     }

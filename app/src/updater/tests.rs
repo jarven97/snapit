@@ -134,10 +134,11 @@ fn falls_back_to_release_pages() {
         <entry><link href="https://github.com/o/r/releases/tag/v0.3.0"/></entry>
         <entry><link href="https://github.com/o/r/releases/tag/v0.10.0"/></entry>
         <entry><link href="https://github.com/o/r/releases/tag/v0.10.0"/></entry>
+        <entry><link href="https://github.com/other/repo/releases/tag/v99.0.0"/></entry>
         <entry><link href="https://github.com/o/r/releases/tag/nightly"/></entry>
         <entry><title>v9.9.9</title></entry>
     </feed>"#;
-    let tags = atom_tags(feed);
+    let tags = atom_tags(feed, "o/r");
     assert_eq!(tags, vec!["v0.3.0", "v0.10.0"]);
     assert_eq!(newest_tag(&tags).map(String::as_str), Some("v0.10.0"));
     assert!(newest_tag(&[]).is_none());

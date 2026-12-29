@@ -117,6 +117,7 @@ fn watermark_search_keywords_keep_editor_fields_discoverable() {
     }
 }
 
+#[cfg(feature = "system-fonts")]
 #[test]
 fn watermark_preview_uses_the_shared_text_rasterizer() {
     let mut preset = WatermarkPreset::default();

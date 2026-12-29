@@ -179,6 +179,7 @@ pub(super) fn install(
             .detail(dir.display())
             .into());
     }
+    let _locked = verify_and_lock(archive, expected_size, expected_sha256)?;
     let staging = work.join("extract");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).localize("update.error.extract")?;
@@ -312,6 +313,13 @@ pub fn run_update_installer_helper() {
                     std::process::exit(1);
                 }
             };
+            let exe = match fs::canonicalize(&exe) {
+                Ok(exe) => exe,
+                Err(err) => {
+                    eprintln!("update helper: cannot resolve app executable: {err}");
+                    std::process::exit(1);
+                }
+            };
             if helper
                 .file_name()
                 .is_none_or(|name| name != "snapit-update-helper.exe")
@@ -319,8 +327,12 @@ pub fn run_update_installer_helper() {
                 || setup
                     .extension()
                     .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+                || !exe.is_file()
+                || exe
+                    .extension()
+                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
             {
-                eprintln!("update helper: package is outside the authorised work directory");
+                eprintln!("update helper: package or executable path is invalid");
                 std::process::exit(1);
             }
             wait_for_exit(pid);
@@ -488,8 +500,20 @@ fn extract(archive: &Path, dest: &Path) -> Result<()> {
         quote(archive),
         quote(dest)
     );
+    let powershell = std::env::var_os("SystemRoot")
+        .map(|root| {
+            PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            UpdateError::new("update.error.extract").detail("powershell.exe not found in System32")
+        })?;
     run(
-        hidden_command("powershell").args([
+        hidden_command(powershell).args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",

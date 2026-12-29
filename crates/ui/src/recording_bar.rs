@@ -36,12 +36,15 @@ pub struct RecordingBarState {
     pub format_label: Option<String>,
 }
 
+pub type RecordingDragCallback = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+pub type RecordingClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// Interactive callbacks wired into [`render_recording_bar_card`].
 pub struct RecordingBarCallbacks {
-    pub on_drag: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>,
-    pub on_toggle_pause: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_cancel: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-    pub on_stop: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    pub on_drag: RecordingDragCallback,
+    pub on_toggle_pause: RecordingClickCallback,
+    pub on_cancel: RecordingClickCallback,
+    pub on_stop: RecordingClickCallback,
 }
 
 /// Localized status text shown next to the recording indicator dot.

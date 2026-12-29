@@ -37,6 +37,7 @@ pub struct PagedRows {
     rows: u32,
     memory_bytes: usize,
     hot_memory_bytes: usize,
+    spill_to_disk: bool,
     cache: VecDeque<CachedRows>,
     cache_bytes: usize,
     next_id: u64,
@@ -47,6 +48,11 @@ impl PagedRows {
         Self::with_hot_memory_bytes(width, HOT_MEMORY_BYTES)
     }
 
+    pub fn with_spill_to_disk(mut self, enabled: bool) -> Self {
+        self.spill_to_disk = enabled;
+        self
+    }
+
     pub(crate) fn with_hot_memory_bytes(width: u32, hot_memory_bytes: usize) -> Self {
         Self {
             width,
@@ -55,6 +61,7 @@ impl PagedRows {
             rows: 0,
             memory_bytes: 0,
             hot_memory_bytes,
+            spill_to_disk: cfg!(feature = "disk-spill"),
             cache: VecDeque::new(),
             cache_bytes: 0,
             next_id: 1,
@@ -240,7 +247,7 @@ impl PagedRows {
     }
 
     fn spill_cold_segments(&mut self, prefer_keep_front: bool) -> Result<()> {
-        if cfg!(target_family = "wasm") {
+        if !self.spill_to_disk {
             return Ok(());
         }
         while self.memory_bytes > self.hot_memory_bytes {
@@ -678,7 +685,8 @@ mod tests {
     fn small_downward_appends_coalesce_and_spill_cold_segments_to_disk() {
         let width = 1024u32;
         let stride = width as usize * 4;
-        let mut rows = PagedRows::with_hot_memory_bytes(width, 16 * 1024 * 1024);
+        let mut rows = PagedRows::with_hot_memory_bytes(width, 16 * 1024 * 1024)
+            .with_spill_to_disk(true);
         // 160 * 30 = 4800 rows * 4096 bytes ~= 19.6 MiB > hot_memory_bytes (16 MiB).
         for step in 0..30u32 {
             let mut batch = Vec::with_capacity(160 * stride);
@@ -712,7 +720,8 @@ mod tests {
     fn overwrite_and_read_across_spilled_disk_and_hot_memory_segments() {
         let width = 1024u32;
         let stride = width as usize * 4;
-        let mut rows = PagedRows::with_hot_memory_bytes(width, 16 * 1024 * 1024);
+        let mut rows = PagedRows::with_hot_memory_bytes(width, 16 * 1024 * 1024)
+            .with_spill_to_disk(true);
         for step in 0..25u32 {
             let batch = vec![(step % 200) as u8; 200 * stride];
             rows.append_down((step * 200) as i32, &batch).unwrap();

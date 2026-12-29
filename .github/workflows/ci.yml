@@ -70,11 +70,13 @@ jobs:
           shared-key: snapit-wasm
           cache-on-failure: true
 
-      - name: Check cross-platform crates on wasm32
+      - name: Check cross-platform crates on wasm32 (default & no-default-features)
         run: |
           cargo check --locked --target wasm32-unknown-unknown --lib \
             -p snapit-core -p snapit-annotate -p snapit-stitch -p snapit-codec \
             -p snapit-platform -p snapit-ui
+          cargo check --locked --target wasm32-unknown-unknown --lib --no-default-features \
+            -p snapit-core -p snapit-ui
 
   packaging:
     name: Validate release scripts

@@ -65,13 +65,18 @@ pub struct PinCardDrag {
     pub grab_offset: Point<Pixels>,
 }
 
+pub type PinDragCallback = Rc<dyn Fn(u64, &MouseDownEvent, &mut Window, &mut App)>;
+pub type PinCloseCallback = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+pub type PinContextMenuCallback = Rc<dyn Fn(u64, Point<Pixels>, &mut Window, &mut App)>;
+pub type PinFloatCallback = Rc<dyn Fn(u64, f32, &mut Window, &mut App)>;
+
 /// Interactive callbacks wired into [`render_pin_card`].
 pub struct PinCardCallbacks {
-    pub on_start_drag: Rc<dyn Fn(u64, &MouseDownEvent, &mut Window, &mut App)>,
-    pub on_close: Rc<dyn Fn(u64, &mut Window, &mut App)>,
-    pub on_context_menu: Rc<dyn Fn(u64, Point<Pixels>, &mut Window, &mut App)>,
-    pub on_zoom: Rc<dyn Fn(u64, f32, &mut Window, &mut App)>,
-    pub on_opacity: Rc<dyn Fn(u64, f32, &mut Window, &mut App)>,
+    pub on_start_drag: PinDragCallback,
+    pub on_close: PinCloseCallback,
+    pub on_context_menu: PinContextMenuCallback,
+    pub on_zoom: PinFloatCallback,
+    pub on_opacity: PinFloatCallback,
 }
 
 /// Builds a [`PinnedCard`] with desktop-parity 1:1 logical sizing.

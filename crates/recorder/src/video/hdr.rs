@@ -200,7 +200,6 @@ pub(crate) fn promote_sdr(
     }
     HdrImage::try_new(width, height, raw, reference_white_nits)?
         .try_with_sdr_white(sdr_white_nits)
-        .map_err(Into::into)
 }
 
 fn srgb_to_scaled_f16_lut(scale: f32) -> [[u8; 2]; 256] {

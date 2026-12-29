@@ -23,6 +23,11 @@ pub fn apply(config: &Config) {
     log::info!("ui locale: {locale}");
 }
 
+/// Sets SnapIt's UI locale directly without logging (for scoped multi-app hosts).
+pub fn set_locale(locale: &str) {
+    rust_i18n::set_locale(resolve(locale));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

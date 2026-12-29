@@ -1,6 +1,6 @@
 //! Watermark image loading, text glyph rasterization, effects, fonts, and rotation.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "system-fonts")]
 use std::collections::HashMap;
 use std::{
     fs,
@@ -562,6 +562,7 @@ fn box_blur_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec
     out
 }
 
+#[cfg(feature = "system-fonts")]
 fn regular_font_paths() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
@@ -590,6 +591,7 @@ fn regular_font_paths() -> &'static [&'static str] {
     }
 }
 
+#[cfg(feature = "system-fonts")]
 fn bold_font_paths() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
@@ -620,10 +622,10 @@ fn bold_font_paths() -> &'static [&'static str] {
 
 /// Load a system font once and share it across regular and bold chains so huge
 /// CJK `.ttc` collections are never duplicated in resident memory.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "system-fonts")]
 type FontCacheMap = HashMap<&'static str, Option<Arc<Font>>>;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "system-fonts")]
 fn load_font_cached(path: &'static str) -> Option<Arc<Font>> {
     static CACHE: OnceLock<Mutex<FontCacheMap>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -682,8 +684,6 @@ pub fn register_watermark_font(bytes: &[u8]) -> bool {
 /// registered embedded fonts are loaded only when needed (and on WebAssembly
 /// where no filesystem fonts exist).
 fn resolve_fonts_for_text(bold: bool, text: &str) -> Vec<Arc<Font>> {
-    let primary_paths = if bold { bold_font_paths() } else { regular_font_paths() };
-    let fallback_paths = if bold { regular_font_paths() } else { &[] };
     let mut fonts: Vec<Arc<Font>> = Vec::new();
     let all_covered = |loaded: &[Arc<Font>]| -> bool {
         !loaded.is_empty()
@@ -691,19 +691,23 @@ fn resolve_fonts_for_text(bold: bool, text: &str) -> Vec<Arc<Font>> {
                 ch.is_whitespace() || loaded.iter().any(|font| font.has_glyph(ch))
             })
     };
-    #[cfg(not(target_family = "wasm"))]
-    for &path in primary_paths.iter().chain(fallback_paths.iter()) {
-        if all_covered(&fonts) {
-            break;
-        }
-        if let Some(font) = load_font_cached(path)
-            && !fonts.iter().any(|existing| Arc::ptr_eq(existing, &font))
-        {
-            fonts.push(font);
+    #[cfg(feature = "system-fonts")]
+    {
+        let primary_paths = if bold { bold_font_paths() } else { regular_font_paths() };
+        let fallback_paths = if bold { regular_font_paths() } else { &[] };
+        for &path in primary_paths.iter().chain(fallback_paths.iter()) {
+            if all_covered(&fonts) {
+                break;
+            }
+            if let Some(font) = load_font_cached(path)
+                && !fonts.iter().any(|existing| Arc::ptr_eq(existing, &font))
+            {
+                fonts.push(font);
+            }
         }
     }
-    #[cfg(target_family = "wasm")]
-    let _ = (primary_paths, fallback_paths);
+    #[cfg(not(feature = "system-fonts"))]
+    let _ = bold;
 
     if !all_covered(&fonts)
         && let Ok(guard) = embedded_fonts_store().lock()

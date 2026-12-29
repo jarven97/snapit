@@ -11,13 +11,24 @@ pub trait SharedBgra: Send + Sync {
 }
 
 pub fn bgra_bytes_to_rgba_image(width: u32, height: u32, src: &[u8]) -> RgbaImage {
-    let mut pixels = vec![0u8; src.len()];
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .expect("image row size overflow");
+    let expected = row_bytes
+        .checked_mul(height as usize)
+        .expect("image buffer size overflow");
+    assert!(
+        src.len() >= expected,
+        "BGRA buffer too small: {} < {expected}",
+        src.len()
+    );
+    let mut pixels = vec![0u8; expected];
     bgra_to_rgba(
-        src,
+        &src[..expected],
         &mut pixels,
         width as usize,
         height as usize,
-        width as usize * 4,
+        row_bytes,
     );
     RgbaImage::from_raw(width, height, pixels)
         .expect("RGBA buffer is the same length as the BGRA source")
@@ -31,56 +42,41 @@ pub fn bgra_to_rgba_image(bgra: &RgbaImage) -> RgbaImage {
 pub fn bgra_to_rgba_in_place(mut bgra: RgbaImage) -> RgbaImage {
     let len = bgra.as_raw().len();
     let buf = bgra.as_mut();
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let threads = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(4)
-            .clamp(2, 8);
-        if len >= 1024 * 1024 && threads > 1 {
-            let chunk_bytes = len.div_ceil(threads * 16) * 16;
-            std::thread::scope(|scope| {
-                for chunk in buf.chunks_mut(chunk_bytes) {
-                    scope.spawn(move || swap_row_in_place(chunk));
-                }
-            });
-            return bgra;
-        }
-    }
-    let _ = len;
-    swap_row_in_place(buf);
+    crate::parallel::for_each_aligned_chunk(buf, 16, len >= 1024 * 1024, swap_row_in_place);
     bgra
 }
 
-#[allow(unused_variables)]
 pub fn bgra_to_rgba(src: &[u8], dst: &mut [u8], width: usize, height: usize, stride: usize) {
-    let row_bytes = width * 4;
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let threads = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(4)
-            .clamp(2, 8)
-            .min(height);
-        if threads > 1 && row_bytes * height >= 1024 * 1024 {
-            let band_rows = height.div_ceil(threads);
-            std::thread::scope(|scope| {
-                for (band, out) in dst.chunks_mut(band_rows * row_bytes).enumerate() {
-                    let first_row = band * band_rows;
-                    scope.spawn(move || {
-                        for (row, out) in out.chunks_mut(row_bytes).enumerate() {
-                            let at = (first_row + row) * stride;
-                            swap_row(&src[at..][..row_bytes], out);
-                        }
-                    });
-                }
-            });
-            return;
-        }
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return;
+    };
+    if height == 0 || row_bytes == 0 || stride < row_bytes {
+        return;
     }
-    for (row, out) in dst.chunks_mut(row_bytes).enumerate() {
-        swap_row(&src[row * stride..][..row_bytes], out);
+    let Some(dst_needed) = row_bytes.checked_mul(height) else {
+        return;
+    };
+    let Some(last_row_off) = height.saturating_sub(1).checked_mul(stride) else {
+        return;
+    };
+    let Some(src_needed) = last_row_off.checked_add(row_bytes) else {
+        return;
+    };
+    if dst.len() < dst_needed || src.len() < src_needed {
+        return;
     }
+    crate::parallel::for_each_row_band(
+        &mut dst[..dst_needed],
+        height,
+        row_bytes,
+        dst_needed >= 1024 * 1024,
+        |first_row, band| {
+            for (row, out) in band.chunks_mut(row_bytes).enumerate() {
+                let at = (first_row + row) * stride;
+                swap_row(&src[at..][..row_bytes], out);
+            }
+        },
+    );
 }
 
 fn swap_row(src: &[u8], dst: &mut [u8]) {
@@ -146,7 +142,8 @@ fn swap_row_in_place(buf: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::bgra_to_rgba;
+    use super::{bgra_to_rgba, bgra_to_rgba_in_place};
+    use image::RgbaImage;
 
     #[test]
     fn converts_strided_rows_and_swaps_channels() {
@@ -160,5 +157,36 @@ mod tests {
             dst,
             [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]
         );
+    }
+
+    #[test]
+    fn large_buffer_bgra_conversions_match_across_bands() {
+        let width = 512u32;
+        let height = 512u32;
+        let mut raw = vec![0u8; (width * height * 4) as usize];
+        for (idx, px) in raw.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (idx & 0xff) as u8;
+            px[1] = ((idx >> 4) & 0xff) as u8;
+            px[2] = ((idx >> 8) & 0xff) as u8;
+            px[3] = 255;
+        }
+        let mut expected = raw.clone();
+        for px in expected.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+
+        let mut dst = vec![0u8; raw.len()];
+        bgra_to_rgba(
+            &raw,
+            &mut dst,
+            width as usize,
+            height as usize,
+            width as usize * 4,
+        );
+        assert_eq!(dst, expected);
+
+        let image = RgbaImage::from_raw(width, height, raw).unwrap();
+        let converted = bgra_to_rgba_in_place(image);
+        assert_eq!(converted.as_raw(), &expected);
     }
 }

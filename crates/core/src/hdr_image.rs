@@ -154,25 +154,13 @@ impl HdrImage {
             }
         };
 
-        #[cfg(not(target_family = "wasm"))]
-        if width * height >= 65_536 && height >= 2 {
-            let threads = std::thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(4)
-                .clamp(2, 8)
-                .min(height);
-            let band_rows = height.div_ceil(threads);
-            std::thread::scope(|scope| {
-                for (band, chunk) in out.chunks_mut(band_rows * width * 4).enumerate() {
-                    let first_row = band * band_rows;
-                    scope.spawn(move || convert_band(chunk, first_row));
-                }
-            });
-            return RgbaImage::from_raw(self.width, self.height, out)
-                .expect("RGBA buffer is the same size as the HDR frame");
-        }
-
-        convert_band(&mut out, 0);
+        crate::parallel::for_each_row_band(
+            &mut out,
+            height,
+            width * 4,
+            width * height >= 65_536 && height >= 2,
+            |first_row, chunk| convert_band(chunk, first_row),
+        );
         RgbaImage::from_raw(self.width, self.height, out)
             .expect("RGBA buffer is the same size as the HDR frame")
     }

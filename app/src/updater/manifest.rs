@@ -117,7 +117,16 @@ pub(super) fn parse_manifest(text: &str) -> Result<Manifest> {
 }
 
 pub(super) fn is_allowed_update_url(url: &str, allow_http: bool) -> bool {
-    url.starts_with("https://") || (allow_http && url.starts_with("http://"))
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if allow_http {
+        url.starts_with("https://") || url.starts_with("http://")
+    } else {
+        url.starts_with("https://github.com/")
+            || url.starts_with("https://objects.githubusercontent.com/")
+            || url.starts_with("https://release-assets.githubusercontent.com/")
+    }
 }
 
 /// The usable archive for `key`: an HTTPS URL (HTTP permitted only in debug
@@ -204,10 +213,14 @@ mod tests {
 
     #[test]
     fn enforces_https_policy_for_update_urls() {
-        let https_url = format!("{}://updates.invalid/pkg.dmg", "https");
+        let trusted_https = "https://github.com/owner/repo/releases/download/v1.0.0/pkg.dmg";
+        let trusted_cdn = "https://objects.githubusercontent.com/pkg.dmg";
+        let untrusted_https = format!("{}://updates.invalid/pkg.dmg", "https");
         let http_url = format!("{}://updates.invalid/pkg.dmg", "http");
-        assert!(is_allowed_update_url(&https_url, false));
-        assert!(is_allowed_update_url(&https_url, true));
+        assert!(is_allowed_update_url(trusted_https, false));
+        assert!(is_allowed_update_url(trusted_cdn, false));
+        assert!(!is_allowed_update_url(&untrusted_https, false));
+        assert!(is_allowed_update_url(&untrusted_https, true));
         assert!(!is_allowed_update_url(&http_url, false));
         assert!(is_allowed_update_url(&http_url, true));
         assert!(!is_allowed_update_url("pkg.dmg", true));

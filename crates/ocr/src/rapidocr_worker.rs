@@ -25,7 +25,7 @@ const STATUS_OK: u8 = 0;
 const STATUS_ERR: u8 = 1;
 const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-const REAP_TIMEOUT: Duration = Duration::from_millis(1000);
+const REAP_TIMEOUT: Duration = Duration::from_millis(200);
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(3);
 
 #[cfg(windows)]
@@ -345,6 +345,15 @@ impl OcrEngine for RapidOcrSubprocessEngine {
     fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
         if image.width() == 0 || image.height() == 0 {
             return Ok(Vec::new());
+        }
+        let expected_rgb_bytes = (image.width() as usize)
+            .checked_mul(image.height() as usize)
+            .and_then(|px| px.checked_mul(3))
+            .unwrap_or(usize::MAX);
+        if expected_rgb_bytes > MAX_IMAGE_BYTES {
+            bail!(
+                "RapidOCRLite image exceeds maximum size ({expected_rgb_bytes} > {MAX_IMAGE_BYTES} bytes)"
+            );
         }
         let rgb = rgba_to_rgb(image);
         let mut guard = self

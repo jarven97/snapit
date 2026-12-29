@@ -176,25 +176,16 @@ fn pq_bt2020_samples(hdr: &HdrImage) -> Vec<u8> {
     let mut out = vec![0u8; width * height * 6];
     let white_nits = hdr.reference_white_nits();
     let pq = pq_lut();
-    #[cfg(not(target_family = "wasm"))]
-    if out.len() >= 1024 * 1024 {
-        let threads = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(4)
-            .clamp(2, 8);
-        let row_bytes = width * 6;
-        let rows_per_band = height.div_ceil(threads).max(1);
-        let band_bytes = rows_per_band * row_bytes;
-        std::thread::scope(|scope| {
-            for (band_index, band) in out.chunks_mut(band_bytes).enumerate() {
-                scope.spawn(move || {
-                    write_pq_band(hdr, band, band_index * rows_per_band, white_nits, pq);
-                });
-            }
-        });
-        return out;
-    }
-    write_pq_band(hdr, &mut out, 0, white_nits, pq);
+    let parallelize = out.len() >= 1024 * 1024;
+    crate::parallel::for_each_row_band(
+        &mut out,
+        height,
+        width * 6,
+        parallelize,
+        |first_row, band| {
+            write_pq_band(hdr, band, first_row, white_nits, pq);
+        },
+    );
     out
 }
 
