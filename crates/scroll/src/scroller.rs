@@ -586,7 +586,7 @@ mod imp {
                 VK_RMENU, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                GW_HWNDPREV, GetCursorPos, GetTopWindow, GetWindow, GetWindowRect,
+                GW_HWNDNEXT, GetCursorPos, GetTopWindow, GetWindow, GetWindowRect,
                 GetWindowThreadProcessId, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
                 SetCursorPos, WM_MOUSEWHEEL,
             },
