@@ -319,14 +319,31 @@ impl SessionFrame {
 
     /// The frontmost window under a window-local point, in logical px.
     pub fn window_at(&self, position: Point<Pixels>) -> Option<(WindowInfo, Bounds<Pixels>)> {
+        self.window_at_detailed(position)
+            .map(|(window, bounds, _)| (window, bounds))
+    }
+
+    /// The frontmost single OS window under `position` when it maps cleanly to
+    /// one native window handle (not a merged multi-window fullscreen browser).
+    pub fn single_window_at(&self, position: Point<Pixels>) -> Option<(WindowInfo, Bounds<Pixels>)> {
+        let (window, bounds, single) = self.window_at_detailed(position)?;
+        (single && window.id != 0).then_some((window, bounds))
+    }
+
+    fn window_at_detailed(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(WindowInfo, Bounds<Pixels>, bool)> {
         let index = window_index_at(&self.windows, self.units_per_px(), position)?;
-        let mut window = self.windows[index];
+        let base = self.windows[index];
+        let mut window = base;
         let units = self.units_per_px();
         let display = size(
             px(self.display_bounds.size.width.as_f32() * units),
             px(self.display_bounds.size.height.as_f32() * units),
         );
         window.region = snap_window_region(&self.windows, display, index);
+        let single = window.region == base.region;
         let bounds = region_bounds(
             window.region,
             0.0,
@@ -334,7 +351,7 @@ impl SessionFrame {
             self.units_per_px(),
             self.display_bounds.size,
         )?;
-        Some((window, bounds))
+        Some((window, bounds, single))
     }
 
     /// Everything an accessibility lookup needs, detached from the frozen

@@ -96,6 +96,8 @@ impl Render for OverlayView {
         // Before a selection exists, the hovered window previews like one.
         let preview_bounds = hover_bounds.or(selection_bounds);
         let toast = self.toast.clone();
+        let hover_window_record = matches!(intent, CaptureIntent::Record(_))
+            && session.hover_is_single_window(self.frame_ix);
         let size_label = preview_bounds
             .filter(|_| hover_bounds.is_some() || show_toolbar)
             .map(|bounds| {
@@ -106,7 +108,11 @@ impl Render for OverlayView {
                     return format!("{w} × {h}");
                 }
                 let (w, h) = physical_size(bounds);
-                format!("{w} × {h}")
+                if hover_window_record {
+                    format!("{} · {w} × {h}", t!("recording.window_badge"))
+                } else {
+                    format!("{w} × {h}")
+                }
             });
         let viewport = Bounds::new(Default::default(), window.viewport_size());
         let shadows = selection_shadow(AppSettings::get(cx).capture.selection_shadow);

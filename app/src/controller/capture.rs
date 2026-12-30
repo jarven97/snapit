@@ -567,7 +567,7 @@ impl Controller {
                 | SessionCommand::Recognize
                 | SessionCommand::Edit
         );
-        let (image, record_target) = active.session.update(cx, |session, _| {
+        let (image, record_target, record_window_id) = active.session.update(cx, |session, _| {
             if bake || edit_mode {
                 session.finish_annotations();
             }
@@ -588,7 +588,8 @@ impl Controller {
                     bounds,
                 )
             });
-            (image, record_target)
+            let record_window_id = session.selected_window().map(|window| window.id);
+            (image, record_target, record_window_id)
         });
         if let Some((_, _, display_id, _, _)) = record_target.as_ref() {
             self.last_display_id = *display_id;
@@ -694,7 +695,7 @@ impl Controller {
             }
             (SessionCommand::Record(format), Some(_)) => {
                 if record_now && let Some(target) = record_target {
-                    self.start_recording(target, format, cx);
+                    self.start_recording(target, record_window_id, format, cx);
                 }
             }
             (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),

@@ -5,11 +5,56 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, Styled as _, Subscription, Window, actions, div,
+    Bounds, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, actions, div, point, px,
+    size,
 };
 pub use snapit_ui::recording_bar::BAR_SIZE;
 use snapit_ui::recording_bar::{RecordingBarCallbacks, RecordingBarState, render_recording_bar_card};
+
+/// Extra logical width reserved for the single-window mode badge on the bar.
+const WINDOW_MODE_BAR_EXTRA_WIDTH: f32 = 72.;
+
+/// Compute floating recording bar window bounds on `display_bounds`, preferring
+/// free space outside `selection`.
+pub(crate) fn recording_bar_bounds(
+    display_bounds: Bounds<Pixels>,
+    selection: Bounds<Pixels>,
+    window_mode: bool,
+) -> Bounds<Pixels> {
+    let bar_width = if window_mode {
+        BAR_SIZE.0 + WINDOW_MODE_BAR_EXTRA_WIDTH
+    } else {
+        BAR_SIZE.0
+    };
+    let bar = size(px(bar_width), px(BAR_SIZE.1));
+    let gap = px(8.);
+    let display_size = display_bounds.size;
+    let bottom = selection.origin.y + selection.size.height;
+    let right = selection.origin.x + selection.size.width;
+    let aligned_x = if right >= bar.width {
+        right - bar.width
+    } else {
+        selection.origin.x
+    }
+    .max(px(0.))
+    .min((display_size.width - bar.width).max(px(0.)));
+    let (x, y) = if bottom + gap + bar.height <= display_size.height {
+        (aligned_x, bottom + gap)
+    } else if selection.origin.y >= bar.height + gap {
+        (aligned_x, selection.origin.y - gap - bar.height)
+    } else if right + gap + bar.width <= display_size.width {
+        (right + gap, (bottom - gap - bar.height).max(px(0.)))
+    } else if selection.origin.x >= bar.width + gap {
+        (
+            selection.origin.x - gap - bar.width,
+            (bottom - gap - bar.height).max(px(0.)),
+        )
+    } else {
+        (aligned_x, (bottom - gap - bar.height).max(px(0.)))
+    };
+    Bounds::new(display_bounds.origin + point(x, y), bar)
+}
 
 use crate::controller::Controller;
 
@@ -301,6 +346,7 @@ impl Render for RecordingBar {
             starting: controller.is_starting_recording(),
             paused: controller.is_recording_paused(),
             can_pause: controller.can_pause_recording(),
+            window_mode: controller.is_window_recording(),
             progress: controller.recording_progress(),
             format_label: controller
                 .recording_format()
@@ -359,7 +405,25 @@ impl Render for RecordingBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{click_through_ex_style, interactive_ex_style, needs_layered_alpha};
+    use super::{
+        BAR_SIZE, WINDOW_MODE_BAR_EXTRA_WIDTH, click_through_ex_style, interactive_ex_style,
+        needs_layered_alpha, recording_bar_bounds,
+    };
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn recording_bar_bounds_widens_for_window_mode_and_stays_inside_display() {
+        let display = Bounds::new(point(px(100.), px(50.)), size(px(1200.), px(800.)));
+        let selection = Bounds::new(point(px(200.), px(150.)), size(px(400.), px(300.)));
+        let region_bar = recording_bar_bounds(display, selection, false);
+        let window_bar = recording_bar_bounds(display, selection, true);
+        assert_eq!(region_bar.size.width, px(BAR_SIZE.0));
+        assert_eq!(
+            window_bar.size.width,
+            px(BAR_SIZE.0 + WINDOW_MODE_BAR_EXTRA_WIDTH)
+        );
+        assert_eq!(window_bar.origin.y, px(50. + 450. + 8.));
+    }
 
     const LAYERED: isize = 0x0008_0000;
     const TRANSPARENT: isize = 0x0000_0020;

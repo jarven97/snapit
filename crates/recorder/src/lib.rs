@@ -27,6 +27,7 @@ mod capture_loop;
 use capture_loop::*;
 mod gif_encode;
 mod pointer;
+mod resize;
 mod sink;
 pub(crate) use sink::{FrameData, FrameSink, PendingFrame};
 use sink::*;
@@ -134,6 +135,21 @@ fn remove_cancelled_start(output: &Path) {
     }
 }
 
+/// Target captured by [`Recorder`]: either a fixed screen region or a single
+/// tracked application window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RecordTarget {
+    Region {
+        monitor_id: u32,
+        region: Region,
+    },
+    Window {
+        window_id: u64,
+        monitor_id: u32,
+        region: Region,
+    },
+}
+
 /// A running recording. Call [`Recorder::stop`] to finish and flush the file,
 /// or [`Recorder::discard`] to throw it away.
 pub struct Recorder {
@@ -172,6 +188,20 @@ impl Recorder {
         output: impl AsRef<Path>,
         start: RecorderStart,
     ) -> Result<Self> {
+        Self::start_target_with_cancel(
+            RecordTarget::Region { monitor_id, region },
+            options,
+            output,
+            start,
+        )
+    }
+
+    pub fn start_target_with_cancel(
+        target: RecordTarget,
+        options: RecordOptions,
+        output: impl AsRef<Path>,
+        start: RecorderStart,
+    ) -> Result<Self> {
         if start.cancelled.load(Ordering::Relaxed) {
             anyhow::bail!("recording start cancelled");
         }
@@ -194,8 +224,7 @@ impl Recorder {
             let frames = frames.clone();
             let live_clicks = live_clicks.clone();
             let job = CaptureJob {
-                monitor_id,
-                region,
+                target,
                 output: output.clone(),
                 options: options.clone(),
                 stop,

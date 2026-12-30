@@ -6736,13 +6736,18 @@ name = "snapit-capture"
 version = "0.0.8-beta.1"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
+ "dispatch2",
  "image",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-screen-capture-kit",
  "snapit-core",
  "windows 0.62.2",
  "xcap",

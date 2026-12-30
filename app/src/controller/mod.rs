@@ -17,11 +17,13 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, ClipboardItem, Context, Entity,
     Global, Image, ImageFormat, Pixels, RenderImage, SharedString, Subscription, Task,
     TitlebarOptions, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, point, px, size,
+    WindowOptions, px, size,
 };
 use snapit_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
 use snapit_ocr::{OcrEngine, OcrOptions};
-use snapit_recorder::{ClickEffect, RecordFormat, RecordOptions, Recorder, RecorderStart};
+use snapit_recorder::{
+    ClickEffect, RecordFormat, RecordOptions, RecordTarget, Recorder, RecorderStart,
+};
 use snapit_scroll::{
     AutoScrollError, ScrollDirection, ScrollOptions, ScrollSession, ScrollSnapshot, ScrollStart,
     ScrollStatus,
@@ -40,7 +42,7 @@ use crate::overlay::{OverlayView, after_presented_frame};
 use crate::permission_view::PermissionView;
 use crate::permissions::{self, Permission};
 use crate::pin;
-use crate::recording_bar::{BAR_SIZE, RecordingBar};
+use crate::recording_bar::{RecordingBar, recording_bar_bounds};
 use crate::scroll_bar::{ScrollBar, ScrollPreview, scroll_bar_bounds, scroll_preview_bounds};
 use crate::session::{self, CaptureIntent, CaptureSession, SessionCommand, SessionSlot};
 use crate::settings::AppSettings;
@@ -125,6 +127,8 @@ struct ActiveRecording {
     bar: Option<AnyWindowHandle>,
     /// The recorded display's overlay, kept on screen as the region highlight.
     frame: Option<OverlayWindow>,
+    /// True when recording a single tracked OS window instead of a fixed region.
+    window_mode: bool,
     /// Whether the live overlay should animate click effects during recording.
     live_click_effects: bool,
     /// The recorder has produced its first live frame and is capturing.

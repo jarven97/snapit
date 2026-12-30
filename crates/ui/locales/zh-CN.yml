@@ -351,7 +351,7 @@ session.hint.choose: "拖动，或悬停元素/窗口后单击选择 · 按住 S
 session.hint.collect: "单击选择多个窗口/区域，松开 Shift 完成"
 session.hint.collect_remove: "单击移除该选区，松开 Shift 完成"
 session.hint.recognize: "拖动选择要识别文字的区域 · Esc 取消"
-session.hint.record: "拖动选择要录制的区域 · Esc 取消"
+session.hint.record: "单击窗口录制 · 拖动框选区域 · F 全屏 · Esc 取消"
 
 pin.copy: "复制"
 pin.save: "保存…"
@@ -368,6 +368,7 @@ pin.read_failed: "无法读取 %{path}"
 
 recording.encoding: "正在生成 %{format}…"
 recording.starting: "准备中…"
+recording.window_badge: "窗口"
 recording.progress: "录制中 %{elapsed} / %{total}"
 recording.elapsed: "录制中 %{elapsed}"
 recording.paused: "已暂停 %{elapsed}"

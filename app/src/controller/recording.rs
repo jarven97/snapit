@@ -42,6 +42,13 @@ impl Controller {
             .is_some_and(|recorder| recorder.is_paused())
     }
 
+    /// True when the active recording tracks an individual application window.
+    pub fn is_window_recording(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|active| active.window_mode)
+    }
+
     pub fn can_pause_recording(&self) -> bool {
         self.recording
             .as_ref()
@@ -58,11 +65,14 @@ impl Controller {
             Bounds<Pixels>,
             Bounds<Pixels>,
         ),
+        window_id: Option<u64>,
         format: RecordFormat,
         cx: &mut Context<Self>,
     ) {
         self.log_operation = Some(crate::logging::begin_recording());
-        log::info!("recording start: format={format:?} display={monitor_id} region={region:?}");
+        log::info!(
+            "recording start: format={format:?} display={monitor_id} window={window_id:?} region={region:?}"
+        );
         self.busy = Some(Busy::Capturing);
         self.last_display_id = display_id;
         let recording = AppSettings::get(cx).recording.clone();
@@ -128,10 +138,44 @@ impl Controller {
             options.mp4_bitrate_kbps,
             options.watermark.is_enabled()
         );
-        // Keep the overlay on screen as the region highlight: drop the frozen
-        // frame and the toolbar, keep the dim mask and the selection border.
-        // The bar opens right away in its "starting" state; the recorder joins
-        // the same state once the live screen has replaced the frozen frame.
+        let target = match window_id {
+            Some(window_id) => RecordTarget::Window {
+                window_id,
+                monitor_id,
+                region,
+            },
+            None => RecordTarget::Region { monitor_id, region },
+        };
+        let window_mode = window_id.is_some();
+        self.workflow_serial = self.workflow_serial.wrapping_add(1);
+        self.recording_serial = self.recording_serial.wrapping_add(1);
+        let recording_id = self.recording_serial;
+        let start_token = RecorderStart::default();
+
+        if window_mode {
+            // A tracked window can move or resize freely, so close all selection
+            // overlays immediately instead of leaving a static outline behind.
+            self.close_selection(cx);
+            self.finish_pending_close(cx);
+            self.recording = Some(ActiveRecording {
+                id: recording_id,
+                recorder: None,
+                start: Some(start_token.clone()),
+                bar: None,
+                frame: None,
+                window_mode: true,
+                live_click_effects: false,
+                started: false,
+                format,
+                dest,
+                part: output.clone(),
+            });
+            self.open_recording_bar(recording_id, display_id, display_bounds, selection, true, cx);
+            self.spawn_recorder(recording_id, target, options, output, start_token, cx);
+            return;
+        }
+
+        // Region mode keeps the overlay on screen as the live highlight outline.
         let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
             self.busy = None;
             self.fail(
@@ -147,22 +191,20 @@ impl Controller {
         let live_click_effect = options
             .click_effects_enabled()
             .then_some(options.click_effect);
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
-        self.recording_serial = self.recording_serial.wrapping_add(1);
-        let recording_id = self.recording_serial;
         self.recording = Some(ActiveRecording {
             id: recording_id,
             recorder: None,
-            start: Some(RecorderStart::default()),
+            start: Some(start_token),
             bar: None,
             frame: Some(overlay.clone()),
+            window_mode: false,
             live_click_effects: live_click_effect.is_some(),
             started: false,
             format,
             dest,
             part: output.clone(),
         });
-        self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
+        self.open_recording_bar(recording_id, display_id, display_bounds, selection, false, cx);
         let controller = cx.entity();
         let entered = overlay.window.update(cx, |_, window, cx| {
             overlay.view.update(cx, |view, cx| {
@@ -181,14 +223,7 @@ impl Controller {
                             .as_ref()
                             .and_then(|active| active.start.clone())
                             .expect("current recording has a start token");
-                        this.spawn_recorder(
-                            recording_id,
-                            (monitor_id, region),
-                            options,
-                            output,
-                            start,
-                            cx,
-                        );
+                        this.spawn_recorder(recording_id, target, options, output, start, cx);
                     }
                 });
             });
@@ -237,7 +272,7 @@ impl Controller {
     pub(super) fn spawn_recorder(
         &mut self,
         recording_id: u64,
-        (monitor_id, region): (u32, snapit_capture::Region),
+        target: RecordTarget,
         options: RecordOptions,
         output: PathBuf,
         start: RecorderStart,
@@ -247,7 +282,7 @@ impl Controller {
             let path = output.clone();
             let recorder = cx
                 .background_spawn(async move {
-                    Recorder::start_with_cancel(monitor_id, region, options, output, start)
+                    Recorder::start_target_with_cancel(target, options, output, start)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -303,43 +338,14 @@ impl Controller {
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
         selection: Bounds<Pixels>,
+        window_mode: bool,
         cx: &mut Context<Self>,
     ) {
         // Window and visible bar are the same size: a transparent margin around
         // it exposes the system window's own border and shadow edge.
-        let bar = size(px(BAR_SIZE.0), px(BAR_SIZE.1));
-        let gap = px(8.);
-        let display_size = display_bounds.size;
-        let bottom = selection.origin.y + selection.size.height;
-        let right = selection.origin.x + selection.size.width;
-        let aligned_x = if right >= bar.width {
-            right - bar.width
-        } else {
-            selection.origin.x
-        }
-        .max(px(0.))
-        .min(display_size.width - bar.width);
-        // Prefer placing the bar outside the captured area: below or above
-        // first, then in free space beside a tall selection. It is safe to
-        // overlap when a selection covers the whole display, since the bar is
-        // excluded from the frames either way.
-        let (x, y) = if bottom + gap + bar.height <= display_size.height {
-            (aligned_x, bottom + gap)
-        } else if selection.origin.y >= bar.height + gap {
-            (aligned_x, selection.origin.y - gap - bar.height)
-        } else if right + gap + bar.width <= display_size.width {
-            (right + gap, (bottom - gap - bar.height).max(px(0.)))
-        } else if selection.origin.x >= bar.width + gap {
-            (
-                selection.origin.x - gap - bar.width,
-                (bottom - gap - bar.height).max(px(0.)),
-            )
-        } else {
-            (aligned_x, bottom - gap - bar.height)
-        };
-        let origin = display_bounds.origin + point(x, y);
+        let bounds = recording_bar_bounds(display_bounds, selection, window_mode);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, bar))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: true,
             show: true,

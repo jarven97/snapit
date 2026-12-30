@@ -351,7 +351,7 @@ session.hint.choose: "Drag, hover an element or window and click · hold Shift f
 session.hint.collect: "Click windows or regions to add them; release Shift to finish"
 session.hint.collect_remove: "Click to remove this region; release Shift to finish"
 session.hint.recognize: "Drag to select a region to recognize · Esc cancels"
-session.hint.record: "Drag to choose the region to record · Esc cancels"
+session.hint.record: "Click a window to record · Drag a region · F full screen · Esc cancels"
 
 pin.copy: "Copy"
 pin.save: "Save…"
@@ -368,6 +368,7 @@ pin.read_failed: "Cannot read %{path}"
 
 recording.encoding: "Encoding %{format}…"
 recording.starting: "Starting…"
+recording.window_badge: "Window"
 recording.progress: "Recording %{elapsed} / %{total}"
 recording.elapsed: "Recording %{elapsed}"
 recording.paused: "Paused %{elapsed}"

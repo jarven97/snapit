@@ -1,10 +1,11 @@
 //! Selection rectangles, resize handles, and Shift multi-selection management.
 
 use gpui_kit::{Bounds, Context, Pixels, Point, Size, point, px, size};
+use snapit_capture::WindowInfo;
 
 use super::export::{Composed, compose_at_positions};
 use super::frame::SessionFrame;
-use super::hover::Hover;
+use super::hover::{Hover, bounds_close};
 use super::{CaptureIntent, CaptureSession, MIN_SELECTION};
 
 /// Edges and corners of a committed selection that can be dragged to resize.
@@ -127,6 +128,11 @@ pub struct Selection {
     /// Element, window, or full-display bounds committed by a click when the
     /// press did not become a meaningful drag.
     pub(super) click_bounds: Option<Bounds<Pixels>>,
+    /// Single OS window targeted if this press resolves as a click on that window.
+    pub(super) click_window: Option<WindowInfo>,
+    /// Committed single OS window, preserved only when clicked directly without
+    /// dragging or resizing.
+    pub(super) window: Option<WindowInfo>,
     /// Edge or corner currently being dragged to resize the selection.
     pub(super) resize: Option<ResizeHandle>,
 }
@@ -137,6 +143,14 @@ pub(super) fn selection_click_bounds(
     display: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
     hover.or(window).unwrap_or(display)
+}
+
+pub(super) fn selection_click_window(
+    click_bounds: Bounds<Pixels>,
+    single_window: Option<(WindowInfo, Bounds<Pixels>)>,
+) -> Option<WindowInfo> {
+    let (window, window_bounds) = single_window?;
+    (window.id != 0 && bounds_close(&click_bounds, &window_bounds)).then_some(window)
 }
 
 impl Selection {
@@ -181,6 +195,15 @@ impl CaptureSession {
         self.selection.filter(|selection| !selection.dragging)
     }
 
+    /// Single recordable OS window committed by clicking a window directly
+    /// without dragging, resizing, or Shift multi-selection.
+    pub fn selected_window(&self) -> Option<WindowInfo> {
+        if self.composed.is_some() || !self.extra_selections.is_empty() {
+            return None;
+        }
+        self.committed_selection()?.window
+    }
+
     /// Whether several committed regions are selected (Shift-drag). Actions
     /// then combine them into one image.
     pub fn multi_selection(&self) -> bool {
@@ -196,7 +219,8 @@ impl CaptureSession {
     /// resize handles, annotations and toolbar. Shift collecting is the one
     /// exception: more regions are being added on purpose.
     pub(super) fn auto_snap(&self, adding: bool) -> bool {
-        self.window_snap && (adding || self.collecting || self.selection_count() == 0)
+        (self.window_snap || matches!(self.intent, CaptureIntent::Record(_)))
+            && (adding || self.collecting || self.selection_count() == 0)
     }
 
     /// Whether the collected regions were combined into one selection. The
@@ -334,6 +358,8 @@ impl CaptureSession {
             ),
             dragging: false,
             click_bounds: None,
+            click_window: None,
+            window: None,
             resize: None,
         });
         self.extra_selections.clear();
@@ -418,6 +444,8 @@ impl CaptureSession {
             head: point(size.width, size.height),
             dragging: false,
             click_bounds: None,
+            click_window: None,
+            window: None,
             resize: None,
         });
         // Whole-display capture is still annotation territory.
@@ -456,7 +484,7 @@ impl CaptureSession {
         }
         // A click commits the hovered element/window, or the whole display
         // when it lands on empty desktop. Meaningful drags ignore this fallback.
-        let click_bounds = self
+        let (click_bounds, click_window) = self
             .frames
             .get(frame_ix)
             .and_then(Option::as_ref)
@@ -472,9 +500,15 @@ impl CaptureSession {
                 let window = auto_snap
                     .then(|| frame.window_at(position).map(|(_, bounds)| bounds))
                     .flatten();
+                let single_window = auto_snap
+                    .then(|| frame.single_window_at(position))
+                    .flatten();
                 let display = Bounds::new(point(px(0.), px(0.)), frame.display_bounds().size);
-                selection_click_bounds(hover, window, display)
-            });
+                let bounds = selection_click_bounds(hover, window, display);
+                let click_window = selection_click_window(bounds, single_window);
+                (bounds, click_window)
+            })
+            .map_or((None, None), |(bounds, window)| (Some(bounds), window));
         self.hover = None;
         self.hover_scroll = None;
         self.hover_wheel_at = None;
@@ -491,6 +525,8 @@ impl CaptureSession {
             head: position,
             dragging: true,
             click_bounds,
+            click_window,
+            window: None,
             resize: None,
         });
         cx.notify();
@@ -523,9 +559,12 @@ impl CaptureSession {
                         bounds.origin.x + bounds.size.width,
                         bounds.origin.y + bounds.size.height,
                     );
+                    selection.window = selection.click_window;
                 }
                 None => self.selection = self.extra_selections.pop(),
             }
+        } else {
+            selection.window = None;
         }
         // A finished single selection owns the pointer: drop the preview and
         // any accessibility lookup still in flight, otherwise a late result
@@ -570,6 +609,8 @@ impl CaptureSession {
             ),
             dragging: false,
             click_bounds: None,
+            click_window: None,
+            window: None,
             resize: Some(handle),
         });
         cx.notify();

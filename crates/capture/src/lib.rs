@@ -13,6 +13,12 @@ mod elements;
 #[cfg(target_os = "macos")]
 mod freeze;
 mod live;
+#[cfg(target_os = "macos")]
+mod window_live_macos;
+#[cfg(target_os = "windows")]
+mod window_live_windows;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod window_queue;
 mod windows;
 
 pub use elements::{ElementHit, ElementRole, accessibility_available, request_accessibility};
@@ -339,6 +345,12 @@ fn capture_sdr(monitor: &Monitor) -> Result<MonitorCapture> {
 
 pub fn elements_at(window: WindowInfo, x: f32, y: f32) -> Vec<ElementHit> {
     elements::at(window, x, y)
+}
+
+/// Current bounds of an on-screen window in global monitor units, or `None`
+/// if the window no longer exists, is hidden, or is minimized.
+pub fn window_bounds(window_id: u64) -> Option<Region> {
+    windows::bounds(window_id)
 }
 
 pub fn screen_recording_granted() -> bool {

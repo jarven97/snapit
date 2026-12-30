@@ -50,14 +50,24 @@ pub enum LiveFrameWait {
     Disconnected,
 }
 
-/// Hardware-paced capture of a region, backed by xcap's platform recorder.
+/// Hardware-paced capture of a monitor region or an individual application window.
 ///
 /// Unlike repeated [`RegionCapturer`] screenshots, the platform captures and
 /// converts frames itself. The receiver blocks, so use [`Self::recv_timeout`]
 /// when the caller also has to notice a stop request.
 pub struct LiveRecorder {
-    recorder: xcap::VideoRecorder,
-    frames: FrameReceiver,
+    backend: RecorderBackend,
+}
+
+enum RecorderBackend {
+    Monitor {
+        recorder: xcap::VideoRecorder,
+        frames: FrameReceiver,
+    },
+    #[cfg(target_os = "macos")]
+    MacWindow(crate::window_live_macos::MacWindowRecorder),
+    #[cfg(target_os = "windows")]
+    WinWindow(crate::window_live_windows::WinWindowRecorder),
 }
 
 impl LiveRecorder {
@@ -144,41 +154,128 @@ impl LiveRecorder {
             monitor.video_recorder_with_options(options)?
         };
         recorder.start()?;
-        Ok(Self { recorder, frames })
+        Ok(Self {
+            backend: RecorderBackend::Monitor { recorder, frames },
+        })
+    }
+
+    /// Start capturing an individual application window (`window_id` from
+    /// [`crate::WindowInfo::id`]), isolated from overlapping windows and
+    /// tracking the window if it moves or resizes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_window_with_tuning(
+        window_id: u64,
+        monitor_id: u32,
+        fps: u32,
+        captures_cursor: bool,
+        output_size: OutputSize,
+        _dynamic_range: DynamicRange,
+        channel_capacity: Option<usize>,
+        buffer_pool: Option<FrameBufferPool>,
+    ) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            let recorder = crate::window_live_macos::MacWindowRecorder::start(
+                window_id,
+                monitor_id,
+                fps,
+                captures_cursor,
+                output_size,
+                channel_capacity,
+                buffer_pool,
+            )?;
+            Ok(Self {
+                backend: RecorderBackend::MacWindow(recorder),
+            })
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (monitor_id, output_size);
+            let recorder = crate::window_live_windows::WinWindowRecorder::start(
+                window_id,
+                fps,
+                captures_cursor,
+                channel_capacity,
+                buffer_pool,
+            )?;
+            Ok(Self {
+                backend: RecorderBackend::WinWindow(recorder),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (
+                window_id,
+                monitor_id,
+                fps,
+                captures_cursor,
+                output_size,
+                channel_capacity,
+                buffer_pool,
+            );
+            Err(anyhow!(
+                "single-window recording is not supported on this platform"
+            ))
+        }
+    }
+
+    /// Whether the underlying platform stream already renders the mouse cursor
+    /// into delivered frames.
+    pub fn captures_cursor_natively(&self) -> bool {
+        match &self.backend {
+            RecorderBackend::Monitor { .. } => cfg!(target_os = "macos"),
+            #[cfg(target_os = "macos")]
+            RecorderBackend::MacWindow(_) => true,
+            #[cfg(target_os = "windows")]
+            RecorderBackend::WinWindow(recorder) => recorder.captures_cursor_natively(),
+        }
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> LiveFrameWait {
-        match self.frames.recv_timeout(timeout) {
-            Ok(frame) => {
-                let data = match frame.hdr {
-                    Some(hdr) => LiveFrameData::Hdr(hdr_from_xcap(hdr)),
-                    None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
-                        Some(image) => LiveFrameData::Sdr(image),
-                        None => {
-                            log::warn!("recorder delivered a frame with mismatched dimensions");
-                            return LiveFrameWait::Timeout;
-                        }
-                    },
-                };
-                LiveFrameWait::Frame(LiveFrame {
-                    data,
-                    timestamp: frame.timestamp,
-                })
-            }
-            Err(RecvTimeoutError::Timeout) => LiveFrameWait::Timeout,
-            Err(RecvTimeoutError::Disconnected) => LiveFrameWait::Disconnected,
+        match &self.backend {
+            RecorderBackend::Monitor { frames, .. } => match frames.recv_timeout(timeout) {
+                Ok(frame) => {
+                    let data = match frame.hdr {
+                        Some(hdr) => LiveFrameData::Hdr(hdr_from_xcap(hdr)),
+                        None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
+                            Some(image) => LiveFrameData::Sdr(image),
+                            None => {
+                                log::warn!("recorder delivered a frame with mismatched dimensions");
+                                return LiveFrameWait::Timeout;
+                            }
+                        },
+                    };
+                    LiveFrameWait::Frame(LiveFrame {
+                        data,
+                        timestamp: frame.timestamp,
+                    })
+                }
+                Err(RecvTimeoutError::Timeout) => LiveFrameWait::Timeout,
+                Err(RecvTimeoutError::Disconnected) => LiveFrameWait::Disconnected,
+            },
+            #[cfg(target_os = "macos")]
+            RecorderBackend::MacWindow(recorder) => recorder.recv_timeout(timeout),
+            #[cfg(target_os = "windows")]
+            RecorderBackend::WinWindow(recorder) => recorder.recv_timeout(timeout),
         }
     }
 
     /// Stop the platform capture. Dropping the receiver also releases a
     /// producer blocked on the next frame.
     pub fn stop(self) -> Result<()> {
-        let Self { recorder, frames } = self;
-        // Wake a producer blocked on a full channel before asking the platform
-        // to stop; stopCapture may wait for that producer's callback to return.
-        drop(frames);
-        recorder.stop()?;
-        Ok(())
+        match self.backend {
+            RecorderBackend::Monitor { recorder, frames } => {
+                // Wake a producer blocked on a full channel before asking the platform
+                // to stop; stopCapture may wait for that producer's callback to return.
+                drop(frames);
+                recorder.stop()?;
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            RecorderBackend::MacWindow(recorder) => recorder.stop(),
+            #[cfg(target_os = "windows")]
+            RecorderBackend::WinWindow(recorder) => recorder.stop(),
+        }
     }
 }
 

@@ -20,12 +20,12 @@ use crate::WINDOWS_FIRST_FRAME_GRACE;
 use snapit_capture::RegionCapturer;
 use snapit_capture::{
     DynamicRange, FrameBufferPool, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize,
-    RasterLayer, Region, RgbaImage,
+    RasterLayer, RgbaImage,
 };
 
 use crate::{
-    AnimationSink, FrameData, FrameSink, PauseClock, RecordFormat, RecordOptions, StartReady, ms,
-    pointer, recording_elapsed, video,
+    AnimationSink, FrameData, FrameSink, PauseClock, RecordFormat, RecordOptions, RecordTarget,
+    StartReady, ms, pointer, recording_elapsed, resize, video,
 };
 
 /// A zero cap disables the automatic stop; otherwise the loop ends once the
@@ -103,8 +103,7 @@ impl Drop for StopOnDrop {
 }
 
 pub(crate) struct CaptureJob {
-    pub(crate) monitor_id: u32,
-    pub(crate) region: Region,
+    pub(crate) target: RecordTarget,
     pub(crate) output: PathBuf,
     pub(crate) options: RecordOptions,
     pub(crate) stop: Arc<AtomicBool>,
@@ -204,8 +203,7 @@ pub(crate) fn capture_loop(
     mut ready: Option<SyncSender<StartReady>>,
 ) -> Result<(Duration, Option<RgbaImage>)> {
     let CaptureJob {
-        monitor_id,
-        region,
+        target,
         output,
         mut options,
         stop,
@@ -213,55 +211,85 @@ pub(crate) fn capture_loop(
         frames,
         live_clicks,
     } = job;
+    let (monitor_id, region, window_id) = match target {
+        RecordTarget::Region { monitor_id, region } => (monitor_id, region, None),
+        RecordTarget::Window {
+            window_id,
+            monitor_id,
+            region,
+        } => (monitor_id, region, Some(window_id)),
+    };
     let configured_click_effects = options.click_effects;
     options.click_effects = options.click_effects_enabled();
     log::info!(
-        "pointer effects: cursor={}, configured_clicks={configured_click_effects}, effective_clicks={}",
+        "pointer effects: target={target:?}, cursor={}, configured_clicks={configured_click_effects}, effective_clicks={}",
         options.captures_cursor,
         options.click_effects
     );
     #[cfg(target_os = "windows")]
     let started = Instant::now();
-    let logical_width = region.width.round().max(1.0) as u32;
-    let logical_height = region.height.round().max(1.0) as u32;
+    // Single-window streams capture the full unclipped window even when part of
+    // it extends off-screen, so measure logical watermark layout from the real
+    // window bounds rather than the display-clipped selection box.
+    let logical_region = window_id
+        .and_then(snapit_capture::window_bounds)
+        .unwrap_or(region);
+    let logical_width = logical_region.width.round().max(1.0) as u32;
+    let logical_height = logical_region.height.round().max(1.0) as u32;
     // Screenshots and recordings share the display's physical pixels. A caller
     // that explicitly sets `max_width` still gets the CPU box-mean fallback,
     // but the app never silently treats logical points as output pixels.
     let output_size = OutputSize::Native;
-    // A GIF or APNG has no extended range, so asking the compositor for
-    // half-float frames would only add tonemapping work on the capture thread.
-    let dynamic_range = if options.hdr && matches!(options.format, RecordFormat::Mp4) {
-        DynamicRange::Hdr
-    } else {
-        DynamicRange::Sdr
-    };
+    // GIF/APNG and single-window capture always produce 8-bit SDR frames.
+    let dynamic_range =
+        if window_id.is_none() && options.hdr && matches!(options.format, RecordFormat::Mp4) {
+            DynamicRange::Hdr
+        } else {
+            DynamicRange::Sdr
+        };
     log::info!(
         "recorder dynamic_range={dynamic_range:?} (hdr_option={} format={:?})",
         options.hdr,
         options.format
     );
     let buffer_pool = FrameBufferPool::new(4);
-    let live = match LiveRecorder::start_with_tuning(
-        monitor_id,
-        region,
-        options.fps,
-        options.captures_cursor,
-        output_size,
-        dynamic_range,
-        None,
-        Some(buffer_pool.clone()),
-    ) {
+    let live = match window_id {
+        Some(window_id) => LiveRecorder::start_window_with_tuning(
+            window_id,
+            monitor_id,
+            options.fps,
+            options.captures_cursor,
+            output_size,
+            dynamic_range,
+            None,
+            Some(buffer_pool.clone()),
+        ),
+        None => LiveRecorder::start_with_tuning(
+            monitor_id,
+            region,
+            options.fps,
+            options.captures_cursor,
+            output_size,
+            dynamic_range,
+            None,
+            Some(buffer_pool.clone()),
+        ),
+    };
+    let live = match live {
         Ok(live) => live,
         Err(err) => {
             signal_ready(&mut ready, Err(format!("{err:#}")));
             return Err(err);
         }
     };
+    let native_cursor = live.captures_cursor_natively();
     let mut live = StopOnDrop(Some(live));
     let mut pointer = pointer::PointerState::new(
         monitor_id,
         region,
+        window_id,
         options.captures_cursor,
+        native_cursor,
         options.click_effects,
         options.click_effect,
         live_clicks,
@@ -269,6 +297,7 @@ pub(crate) fn capture_loop(
     // The encoder's size is fixed when it is created, so it is opened on the
     // first frame the platform recorder actually delivers.
     let mut sink: Option<Box<dyn FrameSink>> = None;
+    let mut locked_dimensions: Option<(u32, u32)> = None;
     let mut origin: Option<Duration> = None;
     let mut first_received: Option<Instant> = None;
     // A Windows fallback still seeds timestamp zero. DXGI timestamps remain
@@ -379,11 +408,22 @@ pub(crate) fn capture_loop(
                 pointer.sample(at);
                 let pointer_started = Instant::now();
                 let image = pointer.apply(FrameData::from(frame.data), at);
+                let image = match (window_id, locked_dimensions) {
+                    (Some(_), Some(dims)) => match resize::fit_frame_data_ref(&image, dims) {
+                        Some(fitted) => {
+                            recycle_sdr(image, &buffer_pool);
+                            fitted
+                        }
+                        None => image,
+                    },
+                    _ => image,
+                };
                 let pointer_elapsed = pointer_started.elapsed();
                 if sink.is_none() {
                     let sink_started = Instant::now();
                     let (created, thumbnail, watermark) = initialize_sink(image.clone(), at)?;
                     let sink_elapsed = sink_started.elapsed();
+                    locked_dimensions = Some(image.dimensions());
                     sink = Some(created);
                     watermark_layer = watermark;
                     pushed = 1;
@@ -435,6 +475,7 @@ pub(crate) fn capture_loop(
                 }
                 #[cfg(target_os = "windows")]
                 if sink.is_none()
+                    && window_id.is_none()
                     && first_received.is_none()
                     && !stop.load(Ordering::Relaxed)
                     && started.elapsed() >= WINDOWS_FIRST_FRAME_GRACE
@@ -501,6 +542,16 @@ pub(crate) fn capture_loop(
                     && at.saturating_sub(last_animation_at) >= animation_interval
                     && let Some(image) = pointer.apply_timeout(at)
                 {
+                    let image = match (window_id, locked_dimensions) {
+                        (Some(_), Some(dims)) => match resize::fit_frame_data_ref(&image, dims) {
+                            Some(fitted) => {
+                                recycle_sdr(image, &buffer_pool);
+                                fitted
+                            }
+                            None => image,
+                        },
+                        _ => image,
+                    };
                     let pointer_elapsed = pointer_started.elapsed();
                     let at = at.max(last_at + Duration::from_millis(1));
                     last_at = at;

@@ -7,7 +7,9 @@ use super::hover::{
     region_bounds, snap_window_region, wheel_dial, wheel_step_allowed, window_index_at,
     with_fullscreen_level,
 };
-use super::selection::{ResizeHandle, Selection, resized_bounds, selection_click_bounds};
+use super::selection::{
+    ResizeHandle, Selection, resized_bounds, selection_click_bounds, selection_click_window,
+};
 use gpui_kit::{Bounds, Pixels, point, px, size};
 use snapit_capture::{ElementRole, Region, RgbaImage, WindowInfo};
 
@@ -37,12 +39,42 @@ fn empty_desktop_drag_ignores_the_full_display_click_fallback() {
         head: point(px(240.), px(180.)),
         dragging: true,
         click_bounds: Some(display),
+        click_window: None,
+        window: None,
         resize: None,
     };
     assert!(selection.is_meaningful());
     assert_eq!(
         selection.bounds(),
         Bounds::new(point(px(100.), px(100.)), size(px(140.), px(80.)))
+    );
+}
+
+#[test]
+fn click_window_matches_only_whole_window_selection() {
+    let win_bounds = bounds();
+    let window = WindowInfo::new(Region::new(10.0, 20.0, 100.0, 80.0), 42, 7);
+    assert_eq!(
+        selection_click_window(win_bounds, Some((window, win_bounds))),
+        Some(window)
+    );
+    // Hovering an inner UI control must not snap to single-window recording.
+    let sub_element = Bounds::new(point(px(20.), px(30.)), size(px(40.), px(24.)));
+    assert_eq!(
+        selection_click_window(sub_element, Some((window, win_bounds))),
+        None
+    );
+    // Scrolling out to full display clears the single-window target.
+    let display = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+    assert_eq!(
+        selection_click_window(display, Some((window, win_bounds))),
+        None
+    );
+    // A zero native handle is never a valid single-window target.
+    let zero_id = WindowInfo::new(Region::new(10.0, 20.0, 100.0, 80.0), 0, 7);
+    assert_eq!(
+        selection_click_window(win_bounds, Some((zero_id, win_bounds))),
+        None
     );
 }
 
@@ -161,6 +193,7 @@ fn wheel_chain_ends_at_the_whole_display() {
     let outermost = Hover {
         frame_ix: 0,
         window_id: 1,
+        single_window_bounds: Some(window),
         levels: levels.clone(),
         level: levels.len() - 1,
     };

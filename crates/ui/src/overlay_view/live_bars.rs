@@ -332,6 +332,7 @@ impl SnapItOverlayView {
             starting: false,
             paused: rec.paused,
             can_pause: true,
+            window_mode: false,
             progress: Some((rec.elapsed, rec.max_duration)),
             format_label: Some(rec.format_label().to_owned()),
         };
@@ -435,6 +436,7 @@ impl SnapItOverlayView {
             starting: false,
             paused: video.paused,
             can_pause: true,
+            window_mode: false,
             progress: Some((video.elapsed, video.max_duration)),
             format_label: Some(video.format_label.clone()),
         };

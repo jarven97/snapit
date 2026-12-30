@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{Bounds, Context, Pixels, Point, Size, point, px, size};
 use snapit_capture::{ElementRole, Region, WindowInfo};
 
-use super::{CaptureSession, ELEMENT_QUERY_INTERVAL, MIN_ELEMENT_SIZE};
+use super::{CaptureIntent, CaptureSession, ELEMENT_QUERY_INTERVAL, MIN_ELEMENT_SIZE};
 
 /// One accessibility hit converted to logical px, with its role.
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +46,7 @@ pub(super) fn preserved_level(
 
 /// Accessibility frames can drift by a fraction of a pixel between queries for
 /// the same element.
-fn bounds_close(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> bool {
+pub(super) fn bounds_close(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> bool {
     let close = |a: f32, b: f32| (a - b).abs() <= 1.0;
     close(a.origin.x.as_f32(), b.origin.x.as_f32())
         && close(a.origin.y.as_f32(), b.origin.y.as_f32())
@@ -194,6 +194,9 @@ pub(super) fn region_bounds(
 pub(super) struct Hover {
     pub(super) frame_ix: usize,
     pub(super) window_id: u64,
+    /// Bounds of the single OS window behind this hover when the window maps
+    /// to one recordable native handle (i.e., not a merged fullscreen split).
+    pub(super) single_window_bounds: Option<Bounds<Pixels>>,
     pub(super) levels: Vec<Bounds<Pixels>>,
     pub(super) level: usize,
 }
@@ -221,6 +224,7 @@ pub(super) struct PendingHover {
     frame_ix: usize,
     window_id: u64,
     window: Bounds<Pixels>,
+    single_window_bounds: Option<Bounds<Pixels>>,
 }
 
 /// A detached accessibility lookup: everything it needs is owned plain data.
@@ -309,10 +313,13 @@ impl CaptureSession {
             .and_then(Option::as_ref)
             .and_then(|frame| {
                 let (window, window_bounds) = frame.window_at(position)?;
+                let single_window_bounds = frame
+                    .single_window_at(position)
+                    .map(|(_, bounds)| bounds);
                 let query = frame.element_query(window, position);
-                Some((window, window_bounds, query))
+                Some((window, window_bounds, single_window_bounds, query))
             });
-        let Some((window, window_bounds, query)) = target else {
+        let Some((window, window_bounds, single_window_bounds, query)) = target else {
             // Over empty desktop there is no window to snap to. Keep a full
             // display preview the wheel already selected instead of dropping
             // it on the first pointer move.
@@ -322,11 +329,30 @@ impl CaptureSession {
             return;
         };
         let mut provisional = false;
-        if self.element_snap {
-            match self.hover_levels(frame_ix, window, window_bounds, query, position, cx) {
+        // Direct recording snaps to whole windows so a single click starts
+        // single-window capture rather than targeting an inner UI control.
+        let element_snap = self.element_snap && !matches!(self.intent, CaptureIntent::Record(_));
+        if element_snap {
+            match self.hover_levels(
+                frame_ix,
+                window,
+                window_bounds,
+                single_window_bounds,
+                query,
+                position,
+                cx,
+            ) {
                 Some((levels, preferred)) => {
                     let preserve = !self.hover_provisional;
-                    self.apply_hover(frame_ix, window.id, levels, preferred, preserve, cx);
+                    self.apply_hover(
+                        frame_ix,
+                        window.id,
+                        single_window_bounds,
+                        levels,
+                        preferred,
+                        preserve,
+                        cx,
+                    );
                     self.hover_provisional = false;
                     return;
                 }
@@ -336,6 +362,7 @@ impl CaptureSession {
         self.apply_hover(
             frame_ix,
             window.id,
+            single_window_bounds,
             vec![window_bounds],
             0,
             !provisional,
@@ -350,11 +377,13 @@ impl CaptureSession {
     /// started off-thread and no chain has been cached yet.
     ///
     /// The cache is read, never cloned: this runs on every idle pointer move.
+    #[allow(clippy::too_many_arguments)]
     fn hover_levels(
         &mut self,
         frame_ix: usize,
         window: WindowInfo,
         window_bounds: Bounds<Pixels>,
+        single_window_bounds: Option<Bounds<Pixels>>,
         query: Option<ElementQuery>,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -379,9 +408,14 @@ impl CaptureSession {
         if let Some((true, levels)) = cached {
             return Some(levels);
         }
-        if let Some(elements) =
-            self.start_element_query(frame_ix, window.id, window_bounds, query, cx)
-        {
+        if let Some(elements) = self.start_element_query(
+            frame_ix,
+            window.id,
+            window_bounds,
+            single_window_bounds,
+            query,
+            cx,
+        ) {
             return Some(element_levels(&elements, window_bounds));
         }
         // The lookup runs off-thread: keep the stale chain on screen meanwhile.
@@ -423,11 +457,13 @@ impl CaptureSession {
     /// runs on the background executor, so only the latest lookup for a window
     /// is kept and older results are discarded; elsewhere the lookup is cheap
     /// and its chain is returned to apply right away.
+    #[allow(clippy::too_many_arguments)]
     fn start_element_query(
         &mut self,
         frame_ix: usize,
         window_id: u64,
         window_bounds: Bounds<Pixels>,
+        single_window_bounds: Option<Bounds<Pixels>>,
         query: Option<ElementQuery>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<HoverElement>> {
@@ -445,6 +481,7 @@ impl CaptureSession {
                 frame_ix,
                 window_id,
                 window: window_bounds,
+                single_window_bounds,
             };
             self.pending_hover = Some(pending);
             cx.spawn(async move |session, cx| {
@@ -463,7 +500,7 @@ impl CaptureSession {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = cx;
+            let _ = (cx, single_window_bounds);
             let elements = query.run();
             self.element_cache = Some(ElementCache {
                 frame_ix,
@@ -512,6 +549,7 @@ impl CaptureSession {
         self.apply_hover(
             pending.frame_ix,
             pending.window_id,
+            pending.single_window_bounds,
             levels,
             preferred,
             false,
@@ -522,10 +560,12 @@ impl CaptureSession {
     /// Show a hover chain, keeping the level the wheel scrolled to when the
     /// chain still contains that rectangle. `preserve` is off when the previous
     /// highlight was only a provisional window waiting for accessibility.
+    #[allow(clippy::too_many_arguments)]
     fn apply_hover(
         &mut self,
         frame_ix: usize,
         window_id: u64,
+        single_window_bounds: Option<Bounds<Pixels>>,
         levels: Vec<Bounds<Pixels>>,
         preferred: usize,
         preserve: bool,
@@ -571,6 +611,7 @@ impl CaptureSession {
         let next = Hover {
             frame_ix,
             window_id,
+            single_window_bounds,
             levels,
             level,
         };
@@ -621,6 +662,17 @@ impl CaptureSession {
             .as_ref()
             .filter(|hover| hover.frame_ix == frame_ix)
             .map(Hover::bounds)
+    }
+
+    /// True when the active hover preview on `frame_ix` targets a single
+    /// recordable OS window (neither a sub-element nor a full-display level).
+    pub fn hover_is_single_window(&self, frame_ix: usize) -> bool {
+        let Some(hover) = self.hover.as_ref().filter(|h| h.frame_ix == frame_ix) else {
+            return false;
+        };
+        hover
+            .single_window_bounds
+            .is_some_and(|wb| bounds_close(&hover.bounds(), &wb))
     }
 
 }

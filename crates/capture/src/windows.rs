@@ -149,6 +149,37 @@ mod imp {
         }
         windows
     }
+    pub fn bounds(window_id: u64) -> Option<Region> {
+        let cg_id = u32::try_from(window_id).ok().filter(|&id| id != 0)?;
+        let keys = keys();
+        let list = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionIncludingWindow | CGWindowListOption::OptionOnScreenOnly,
+            cg_id,
+        )?;
+        if list.count() == 0 {
+            return None;
+        }
+        // SAFETY: `list.count() > 0`, so index 0 is in bounds.
+        let entry = unsafe { list.value_at_index(0) };
+        let dict = as_cf_dict(entry)?;
+        if dict_f64(dict, &keys.alpha).unwrap_or(0.0) <= 0.0 {
+            return None;
+        }
+        let bounds = dict_value(dict, &keys.bounds).and_then(as_cf_dict)?;
+        let mut rect = CGRect::default();
+        // SAFETY: `bounds` is a verified `CFDictionary` and `rect` is a valid out-pointer.
+        if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) } {
+            return None;
+        }
+        (rect.size.width >= 1.0 && rect.size.height >= 1.0).then(|| {
+            Region::new(
+                rect.origin.x as f32,
+                rect.origin.y as f32,
+                rect.size.width as f32,
+                rect.size.height as f32,
+            )
+        })
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -249,6 +280,28 @@ mod imp {
         }
         windows
     }
+    pub fn bounds(window_id: u64) -> Option<Region> {
+        if window_id == 0 {
+            return None;
+        }
+        let hwnd = HWND(window_id as usize as *mut std::ffi::c_void);
+        // SAFETY: Win32 window-query APIs safely return FALSE for invalid or
+        // destroyed handles.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
+            let rect = window_rect(hwnd);
+            (rect.right > rect.left && rect.bottom > rect.top).then(|| {
+                Region::new(
+                    rect.left as f32,
+                    rect.top as f32,
+                    (rect.right - rect.left) as f32,
+                    (rect.bottom - rect.top) as f32,
+                )
+            })
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -256,10 +309,18 @@ mod imp {
     pub fn all() -> Vec<super::WindowInfo> {
         Vec::new()
     }
+
+    pub fn bounds(_window_id: u64) -> Option<crate::Region> {
+        None
+    }
 }
 
 pub(crate) fn all() -> Vec<WindowInfo> {
     imp::all()
+}
+
+pub(crate) fn bounds(window_id: u64) -> Option<crate::Region> {
+    imp::bounds(window_id)
 }
 
 #[cfg(test)]
@@ -303,5 +364,11 @@ mod tests {
         let clipped = crate::clip_windows_to_monitor(&windows, &monitor);
         assert_eq!(clipped[0].region.x, 10.0);
         assert_eq!(clipped[1].region.x, 20.0);
+    }
+
+    #[test]
+    fn invalid_window_ids_return_no_bounds() {
+        assert_eq!(bounds(0), None);
+        assert_eq!(bounds(u64::MAX), None);
     }
 }

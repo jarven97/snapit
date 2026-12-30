@@ -32,6 +32,7 @@ pub struct RecordingBarState {
     pub starting: bool,
     pub paused: bool,
     pub can_pause: bool,
+    pub window_mode: bool,
     pub progress: Option<(Duration, Duration)>,
     pub format_label: Option<String>,
 }
@@ -135,7 +136,20 @@ pub fn render_recording_bar_card(
                         theme.danger
                     },
                 ))
-                .child(label),
+                .when(state.window_mode, |this| {
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(theme.primary.opacity(0.16))
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .whitespace_nowrap()
+                            .child(t!("recording.window_badge").to_string()),
+                    )
+                })
+                .child(div().whitespace_nowrap().child(label)),
         )
         .child(
             h_flex()

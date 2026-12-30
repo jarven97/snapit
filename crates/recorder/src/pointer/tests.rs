@@ -178,7 +178,9 @@ fn windows_timeout_redraws_use_the_latest_clean_frame() {
     let mut state = PointerState::new(
         monitor.id,
         region,
+        None,
         true,
+        false,
         true,
         ClickEffect::Dot,
         Arc::new(Mutex::new(Vec::new())),
@@ -282,4 +284,100 @@ fn cursor_blending_preserves_transparency() {
     assert!(blend_cursor(&mut image, &cursor, 0, 0));
     assert_eq!(image.get_pixel(1, 1), &image::Rgba([0, 0, 0, 255]));
     assert_eq!(image.get_pixel(0, 0).0[0], 128);
+}
+
+#[test]
+fn window_mode_click_mapping_follows_live_window_bounds() {
+    let mut state = PointerState::new(
+        0,
+        Region::new(0.0, 0.0, 100.0, 100.0),
+        Some(999),
+        true,
+        true,
+        true,
+        ClickEffect::Dot,
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    // Simulate a window moved onto a second display at global (2000, 300), size 200x100.
+    state.cached_window_bounds = Some(Region::new(2000.0, 300.0, 200.0, 100.0));
+    // Click at the center of that moved window: global (2100, 350).
+    state.clicks.push(Click {
+        position: (2100, 350),
+        started: Duration::ZERO,
+    });
+    let frame = FrameData::Sdr(Arc::new(RgbaImage::from_pixel(
+        100,
+        50,
+        image::Rgba([0, 0, 0, 255]),
+    )));
+    let drawn = state.apply(frame, Duration::ZERO);
+    let FrameData::Sdr(img) = drawn else {
+        panic!("expected SDR frame");
+    };
+    assert_eq!(
+        img.get_pixel(50, 25).0,
+        [
+            crate::CLICK_COLOR[0],
+            crate::CLICK_COLOR[1],
+            crate::CLICK_COLOR[2],
+            255
+        ]
+    );
+    assert_eq!(img.get_pixel(5, 5).0, [0, 0, 0, 255]);
+}
+
+#[test]
+fn static_window_click_animates_via_timeout_with_native_cursor() {
+    let mut state = PointerState::new(
+        0,
+        Region::new(0.0, 0.0, 100.0, 100.0),
+        Some(999),
+        true,
+        true,
+        true,
+        ClickEffect::Dot,
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    state.cached_window_bounds = Some(Region::new(100.0, 200.0, 100.0, 100.0));
+
+    // Frame 0 arrives while idle (no clicks yet); must still retain clean base.
+    let clean = Arc::new(RgbaImage::from_pixel(
+        100,
+        100,
+        image::Rgba([20, 30, 40, 255]),
+    ));
+    let out = state.apply(FrameData::Sdr(clean.clone()), Duration::ZERO);
+    assert!(matches!(out, FrameData::Sdr(ref img) if Arc::ptr_eq(img, &clean)));
+
+    // Later click arrives with no new compositor frame -> timeout redraw must render it.
+    state.clicks.push(Click {
+        position: (150, 250),
+        started: Duration::from_millis(50),
+    });
+    state.pointer_dirty = true;
+    let drawn = state
+        .apply_timeout(Duration::from_millis(50))
+        .expect("static window timeout redraw must render click");
+    let FrameData::Sdr(img) = drawn else {
+        panic!("expected SDR frame");
+    };
+    assert_eq!(
+        img.get_pixel(50, 50).0,
+        [
+            crate::CLICK_COLOR[0],
+            crate::CLICK_COLOR[1],
+            crate::CLICK_COLOR[2],
+            255
+        ]
+    );
+
+    // Once expired, timeout redraw cleanly restores the unmodified frame.
+    state.pointer_dirty = true;
+    let faded = state
+        .apply_timeout(Duration::from_millis(600))
+        .expect("expired click must restore clean frame");
+    let FrameData::Sdr(img) = faded else {
+        panic!("expected SDR frame");
+    };
+    assert_eq!(img.get_pixel(50, 50).0, [20, 30, 40, 255]);
 }
