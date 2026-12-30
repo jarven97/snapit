@@ -251,7 +251,12 @@ fn windows_timeout_redraws_use_the_latest_clean_frame() {
     };
     assert_eq!(
         clicked.get_pixel(5, 5).0,
-        [CLICK_COLOR[0], CLICK_COLOR[1], CLICK_COLOR[2], 255]
+        [
+            crate::CLICK_COLOR[0],
+            crate::CLICK_COLOR[1],
+            crate::CLICK_COLOR[2],
+            255
+        ]
     );
     assert_eq!(clicked.get_pixel(4, 1).0, [255, 0, 0, 255]);
 

@@ -25,7 +25,9 @@ pub use self::frame::{
 pub use self::selection::{ResizeHandle, Selection};
 
 use self::export::Composed;
-use self::hover::{ElementCache, Hover, PendingHover};
+#[cfg(target_os = "macos")]
+use self::hover::PendingHover;
+use self::hover::{ElementCache, Hover};
 
 /// Selections smaller than this (in logical px) count as a click.
 const MIN_SELECTION: f32 = 4.0;
@@ -114,7 +116,9 @@ pub struct CaptureSession {
     /// Accessibility result for the window currently under the cursor.
     element_cache: Option<ElementCache>,
     /// Accessibility lookup in flight; stale results are dropped by generation.
+    #[cfg(target_os = "macos")]
     pending_hover: Option<PendingHover>,
+    #[cfg(target_os = "macos")]
     hover_generation: u64,
     /// The highlight is only the window, waiting for the element chain.
     hover_provisional: bool,
@@ -147,7 +151,9 @@ impl CaptureSession {
             hover_wheel_at: None,
             hover_outward: true,
             element_cache: None,
+            #[cfg(target_os = "macos")]
             pending_hover: None,
+            #[cfg(target_os = "macos")]
             hover_generation: 0,
             hover_provisional: false,
         }

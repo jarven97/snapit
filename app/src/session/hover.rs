@@ -214,6 +214,7 @@ pub(super) struct ElementCache {
 
 /// An accessibility lookup running off the UI thread. Its chain replaces the
 /// provisional window highlight when it lands, unless the pointer moved on.
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PendingHover {
     generation: u64,
@@ -404,7 +405,10 @@ impl CaptureSession {
     }
 
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
-        self.pending_hover = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.pending_hover = None;
+        }
         self.hover_provisional = false;
         if self.hover.take().is_some() {
             self.element_cache = None;
@@ -428,22 +432,21 @@ impl CaptureSession {
         cx: &mut Context<Self>,
     ) -> Option<Vec<HoverElement>> {
         let query = query?;
-        if self
-            .pending_hover
-            .is_some_and(|pending| pending.frame_ix == frame_ix && pending.window_id == window_id)
-        {
-            return None;
-        }
-        self.hover_generation += 1;
-        let pending = PendingHover {
-            generation: self.hover_generation,
-            frame_ix,
-            window_id,
-            window: window_bounds,
-        };
-        self.pending_hover = Some(pending);
         #[cfg(target_os = "macos")]
         {
+            if self.pending_hover.is_some_and(|pending| {
+                pending.frame_ix == frame_ix && pending.window_id == window_id
+            }) {
+                return None;
+            }
+            self.hover_generation += 1;
+            let pending = PendingHover {
+                generation: self.hover_generation,
+                frame_ix,
+                window_id,
+                window: window_bounds,
+            };
+            self.pending_hover = Some(pending);
             cx.spawn(async move |session, cx| {
                 let elements = cx
                     .background_executor()
@@ -462,7 +465,6 @@ impl CaptureSession {
         {
             let _ = cx;
             let elements = query.run();
-            self.pending_hover = None;
             self.element_cache = Some(ElementCache {
                 frame_ix,
                 window_id,

@@ -60,8 +60,6 @@ pub(crate) struct PointerState {
     last_click_count: usize,
     cursor_shown: bool,
     #[cfg(target_os = "windows")]
-    position_drawn: Option<(i32, i32)>,
-    #[cfg(target_os = "windows")]
     cursor_dirty: bool,
     clicks: Vec<Click>,
     live_clicks: LiveClicks,
@@ -193,8 +191,6 @@ impl PointerState {
             pointer_dirty: false,
             last_click_count: 0,
             cursor_shown: false,
-            #[cfg(target_os = "windows")]
-            position_drawn: None,
             #[cfg(target_os = "windows")]
             cursor_dirty: captures_cursor,
             clicks: Vec::new(),
@@ -396,12 +392,6 @@ impl PointerState {
                 ))
             }
         };
-        #[cfg(target_os = "windows")]
-        if self.cursor_shown {
-            self.position_drawn = position;
-        } else {
-            self.position_drawn = None;
-        }
         #[cfg(target_os = "windows")]
         {
             self.cursor_dirty = false;

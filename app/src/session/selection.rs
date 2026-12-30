@@ -480,7 +480,10 @@ impl CaptureSession {
         self.hover_wheel_at = None;
         self.hover_outward = true;
         self.element_cache = None;
-        self.pending_hover = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.pending_hover = None;
+        }
         self.hover_provisional = false;
         self.selection = Some(Selection {
             frame_ix,
